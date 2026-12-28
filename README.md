@@ -11,7 +11,7 @@ A message comes in through a contact form, an AI reads it, a person decides, and
 | What goes wrong | What the program does |
 | --- | --- |
 | The same person writes twice | Recognised by email address. No second lead, contact or task. |
-| The AI is down, or quotes something the message doesn't say | The lead is kept without a score and goes to a person. |
+| The AI is down, or quotes something the message doesn't say | It is asked once more. If that fails too, the lead is kept without a score and goes to a person. |
 | The CRM is down | The work waits and is tried again after 2 minutes, then 4, 8, and so on up to an hour. The third failure sends one alert. |
 | The CRM saves a task but its reply is lost | Sending again could make a second task, so it stops, sends an alert and waits for a person to look. A contact is safe to repeat, because it is looked up by email first. |
 | Someone unsubscribes before the follow-up | The unsent work is cancelled. |
@@ -60,15 +60,17 @@ n8n runs the forms, the schedule and the alerts. The rules about duplicates, app
 
 ## What has been tested, and what hasn't
 
-- 56 automated tests, run on every push: `python -m unittest discover`
+- 57 automated tests, run on every push: `python -m unittest discover`
 - On 28 December 2026 the Docker stack ran a full outage in real time. A lead went in through the form, Gemini scored it (`gemini-3.5-flash-lite`), a person approved it, and the CRM was off. It was tried at 0, 2 and 6 minutes and sent one alert. When the CRM came back, the contact arrived once, and a task whose reply was dropped on purpose was held for a person with a second alert.
 - The same day the engine was frozen while messages came in. One sent during a two-minute freeze was saved once, on the form's second try. In a six-minute freeze the form ran out of tries and sent an alert, and the message was saved once when the engine woke up. Five delivery runs failed in that time without another alert, because one had gone out within the hour.
-- **Not yet run against a real HubSpot account.** The calls follow HubSpot's 2026-09 API and are tested against the stand-in.
+- It has also run against a real HubSpot account, with two made-up leads on 28 December 2026. The first was approved in the review form, and its contact and follow-up task appeared in HubSpot on the first try. The second went out with a dead key: HubSpot refused it, the lead waited, and after the real key came back the next try delivered it. Writing again as the first lead, and repeating its approval and delivery, added nothing. HubSpot ended with one contact and one task for each.
+- Not tried on the real account: a task whose reply gets lost. That case has only been tested against the stand-in.
 - The Instantly email part has only been tested against made-up replies. It stays off unless `ALLOW_OUTREACH=true`.
 - The company, the people and their messages are made up. No business uses this yet, so there is no time-saved figure to give.
 
 ## Limits
 
+- A second message from someone who is already a lead is not saved or shown to anyone, even if it asks something new. Fix this before using it with real customers.
 - One person reviews, and the queue runs one step at a time. That suits a small business, not thousands of leads an hour.
 - Messages go to Google for scoring. On a free Gemini key Google may use them to improve its products, so use a paid key for real customers.
 - Alerts go through ntfy.sh and carry only counts and links, never names or addresses.

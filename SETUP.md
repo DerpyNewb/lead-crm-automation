@@ -68,9 +68,9 @@ For real sending, configure and review the campaign itself, including its stop-o
 ## Still to check on real accounts
 
 - [x] Gemini returns an assessment the engine accepts (28 December 2026)
-- [ ] An approved contact and its task appear in HubSpot
-- [ ] Approving again, or delivering again, makes no second contact or task
-- [ ] A real HubSpot key that is switched off mid-run recovers the same way the stand-in does
+- [x] An approved contact and its task appear in HubSpot (28 December 2026)
+- [x] Approving again, or delivering again, makes no second contact or task (28 December 2026)
+- [x] A lead sent with a dead HubSpot key waits, and is delivered once after a working key is back (28 December 2026)
 - [ ] A test enrollment appears in Instantly, and an unsubscribe is blocked there
 
 [docs/API_REFERENCES.md](docs/API_REFERENCES.md) lists the exact calls.

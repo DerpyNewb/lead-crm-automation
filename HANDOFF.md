@@ -2,9 +2,9 @@
 
 Last updated: 28 December 2026.
 
-**State:** the engine, the Docker stack, the seven n8n workflows and the browser demo work against a stand-in HubSpot and the real Gemini API. README.md lists what has been tested.
+**State:** the engine, the Docker stack, the seven n8n workflows and the browser demo work, and two made-up leads went through to a real HubSpot account with the real Gemini API. README.md lists what has been tested.
 
-**Next:** a HubSpot service key. Follow "HubSpot" in SETUP.md, send one made-up lead through, and tick the boxes at the end of that file. Then replace "Not yet run against a real HubSpot account" in the README with what happened.
+**Next:** show a second message from the same person to the reviewer. Today `ingest` answers "duplicate", the form still says thank you, and nobody sees the new message. Instantly is the last unticked box in SETUP.md.
 
 **Not tried yet:** pressing **Retry** on a failed run in n8n, which SOP.md recommends. n8n keeps the data of failed runs for it.
 

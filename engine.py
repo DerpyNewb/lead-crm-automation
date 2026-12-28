@@ -177,12 +177,17 @@ class Engine:
                     if db.execute('SELECT 1 FROM leads WHERE email=?', (lead['email'],)).fetchone():
                         results.append({'email': lead['email'], 'status': 'duplicate'})
                         continue
-                try:
-                    assessment = self.provider.assess(lead)
-                except Exception:
-                    assessment = UNASSESSED
-                    lead['assessment_failed'] = True
-                    self.failure('assess', 'The AI check did not finish; the lead was kept for a person to read')
+                for last_try in (False, True):
+                    try:
+                        assessment = self.provider.assess(lead)
+                        break
+                    except Exception as exc:
+                        if last_try:
+                            assessment = UNASSESSED
+                            lead['assessment_failed'] = True
+                            # Other errors can quote the lead, so only their kind is kept.
+                            why = str(exc) if hasattr(exc, 'uncertain') else type(exc).__name__
+                            self.failure('assess', f'The AI check failed twice ({why}); the lead was kept for a person to read')
                 lead.update(assessment=validate_assessment(assessment, lead['sources']),
                             stage='pending_review', contact_validity='syntax_only',
                             created_at=now(), history=[])

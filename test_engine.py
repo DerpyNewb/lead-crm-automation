@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from engine import Engine
 
@@ -211,6 +212,14 @@ class EngineTests(unittest.TestCase):
         key = next(op['key'] for op in self.engine.snapshot()['operations'] if op['kind'] == 'task')
         with self.assertRaises(ValueError):
             self.engine.reconcile(key, remote_id='already-created-task', retry='false')
+
+    def test_one_failed_assessment_is_tried_again(self):
+        answers = [OSError('busy'), self.lead['assessment']]
+        self.provider.assess = mock.Mock(side_effect=answers)
+        self.engine.ingest([self.lead])
+        state = self.engine.snapshot()
+        self.assertNotIn('assessment_failed', state['leads'][0])
+        self.assertEqual((state['leads'][0]['assessment']['fit'], state['failures']), (self.lead['assessment']['fit'], []))
 
     def test_an_unavailable_assessment_keeps_the_lead_for_a_person(self):
         def down(lead):
