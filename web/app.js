@@ -3,6 +3,7 @@ import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyod
 const $ = id => document.getElementById(id);
 const form = $('form');
 const { samples, model, assessed_on } = await (await fetch('samples.json')).json();
+const OWN = 'No AI runs on this page, so your message goes to a person without a score.';
 const FIELDS = ['first_name', 'last_name', 'email', 'company', 'message'];
 let page, state;
 
@@ -18,7 +19,7 @@ const INTENT = { explicit_request: 'asks for the service', expansion: 'is growin
 function fill() {
   const sample = samples[$('sample').value];
   for (const name of FIELDS) form.elements[name].value = sample?.[name] ?? '';
-  $('sample-note').textContent = sample ? `Carries ${model}'s real answer, saved on ${assessed_on}.` : 'No AI runs on this page, so your message goes to a person without a score.';
+  $('sample-note').textContent = sample ? `Carries ${model}'s real answer, saved on ${assessed_on}.` : OWN;
 }
 
 function quoted(text, quotes) {
@@ -35,16 +36,20 @@ function quoted(text, quotes) {
 }
 
 function drawReview() {
-  const waiting = state.leads.filter(lead => lead.stage === 'pending_review').sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const since = lead => lead.unread ? lead.sources.at(-lead.unread).observed_at : lead.created_at;
+  const waiting = state.leads.filter(lead => lead.stage === 'pending_review' || lead.unread).sort((a, b) => since(a).localeCompare(since(b)));
   if (!waiting.length) return $('review').replaceChildren(el('p', { className: 'empty' }, 'Nobody is waiting. Send a lead from the contact form.'));
-  const lead = waiting[0], check = lead.assessment;
+  const lead = waiting[0], check = lead.assessment, known = lead.stage !== 'pending_review', fresh = lead.unread || lead.sources.length;
+  const messages = list => list.map(source => quoted(source.text, known ? [] : check.evidence.map(item => item.quote)));
   const note = el('textarea', { rows: 2, value: 'Call them back this week.', maxLength: 500 });
   const decide = decision => act('decide', lead.email, decision, note.value.trim() || 'No note.');
   $('review').replaceChildren(el('div', { className: 'stack' },
     waiting.length > 1 ? el('p', { className: 'fine' }, `${waiting.length} waiting. This one came first.`) : null,
     el('p', { className: 'who' }, `${lead.first_name} ${lead.last_name}, ${lead.company}`, el('small', {}, lead.email)),
-    quoted(lead.sources[0].text, check.evidence.map(item => item.quote)),
-    lead.assessment_failed ? el('p', {}, check.summary)
+    lead.unread ? el('p', {}, `You ${known ? 'approved' : 'rejected'} this person before. This is a new message.`) : null,
+    ...messages(lead.sources.slice(-fresh)),
+    fresh < lead.sources.length ? el('details', {}, el('summary', {}, 'Earlier messages'), ...messages(lead.sources.slice(0, -fresh))) : null,
+    known ? null : lead.assessment_failed ? el('p', {}, check.summary)
       : el('p', {}, `The AI says this is ${FIT[check.fit]} and that the sender ${INTENT[check.intent]}. ${check.evidence.length ? 'It has to quote its reason, highlighted above.' : 'It quoted nothing.'}`),
     el('label', {}, 'Note for the follow-up task', note),
     el('div', { className: 'actions' }, el('button', { type: 'button', onclick: () => decide('approve') }, 'Approve'),
@@ -113,6 +118,7 @@ const act = (name, ...args) => draw(page[name](...args));
 samples.forEach((sample, i) => $('sample').append(el('option', { value: i }, sample.label)));
 $('sample').append(el('option', { value: 'own' }, 'Write my own'));
 $('sample').onchange = fill;
+form.elements.message.oninput = () => { $('sample-note').textContent = OWN; };
 fill();
 form.onsubmit = event => {
   event.preventDefault();

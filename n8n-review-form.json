@@ -53,7 +53,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const esc = text => String(text).replace(/[&<>\"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' })[c]);\nconst { leads } = $input.first().json;\nconst waiting = leads.filter(l => l.stage === 'pending_review').sort((a, b) => a.created_at.localeCompare(b.created_at));\nif (!waiting.length) return [{ json: { waiting: 0 } }];\nconst lead = waiting[0], a = lead.assessment;\nconst quotes = a.evidence.map(e => `<li>${esc(e.quote)}</li>`).join('') || '<li>None</li>';\nconst html = `<p><b>${esc(lead.first_name)} ${esc(lead.last_name)}</b>, ${esc(lead.company)}<br>${esc(lead.email)}</p>`\n  + lead.sources.map(s => `<p>${esc(s.text)}</p>`).join('')\n  + `<p>AI check: ${esc(a.fit)} fit, intent ${esc(a.intent)}. ${esc(a.summary)}</p><p>Quoted from the message:</p><ul>${quotes}</ul>`;\nconst owner = leads.find(l => l.approval?.owner_id)?.approval.owner_id ?? '';\nreturn [{ json: { waiting: waiting.length, email: lead.email, fields: [\n  { fieldLabel: 'Lead', fieldType: 'html', elementName: 'lead', html },\n  { fieldLabel: 'Decision', fieldType: 'dropdown', requiredField: true, fieldOptions: { values: [{ option: 'approve' }, { option: 'reject' }] } },\n  { fieldLabel: 'I checked that this contact is real', fieldType: 'dropdown', requiredField: true, fieldOptions: { values: [{ option: 'no' }, { option: 'yes' }] } },\n  { fieldLabel: 'HubSpot owner ID', fieldType: 'text', requiredField: true, defaultValue: owner },\n  { fieldLabel: 'Your name', fieldType: 'text', requiredField: true },\n  { fieldLabel: 'Note for the follow-up task', fieldType: 'textarea', requiredField: true },\n] } }];"
+        "jsCode": "const esc = text => String(text).replace(/[&<>\"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' })[c]);\nconst { leads } = $input.first().json;\nconst since = l => Date.parse(l.unread ? l.sources.at(-l.unread).observed_at : l.created_at);\nconst waiting = leads.filter(l => l.stage === 'pending_review' || l.unread).sort((a, b) => since(a) - since(b));\nif (!waiting.length) return [{ json: { waiting: 0 } }];\nconst lead = waiting[0], a = lead.assessment, known = lead.stage !== 'pending_review', fresh = lead.unread || lead.sources.length;\nconst messages = list => list.map(s => `<p>${esc(s.text)}</p>`).join('');\nconst quotes = a.evidence.map(e => `<li>${esc(e.quote)}</li>`).join('') || '<li>None</li>';\nconst html = `<p><b>${esc(lead.first_name)} ${esc(lead.last_name)}</b>, ${esc(lead.company)}<br>${esc(lead.email)}</p>`\n  + (known ? '<p>You approved this person before. This is a new message:</p>' : lead.unread ? '<p>You rejected this person before. This is a new message:</p>' : '')\n  + messages(lead.sources.slice(-fresh))\n  + (fresh < lead.sources.length ? '<p>Earlier messages:</p>' + messages(lead.sources.slice(0, -fresh)) : '')\n  + (known ? '' : `<p>AI check: ${esc(a.fit)} fit, intent ${esc(a.intent)}. ${esc(a.summary)}</p><p>Quoted from the message:</p><ul>${quotes}</ul>`);\nconst owner = leads.find(l => l.approval?.owner_id)?.approval.owner_id ?? '';\nreturn [{ json: { waiting: waiting.length, email: lead.email, messages: lead.sources.length, fields: [\n  { fieldLabel: 'Lead', fieldType: 'html', elementName: 'lead', html },\n  { fieldLabel: 'Decision', fieldType: 'dropdown', requiredField: true, fieldOptions: { values: [{ option: 'approve' }, { option: 'reject' }] } },\n  { fieldLabel: 'I checked that this contact is real', fieldType: 'dropdown', requiredField: true, fieldOptions: { values: [{ option: 'no' }, { option: 'yes' }] } },\n  { fieldLabel: 'HubSpot owner ID', fieldType: 'text', requiredField: true, defaultValue: owner },\n  { fieldLabel: 'Your name', fieldType: 'text', requiredField: true },\n  { fieldLabel: 'Note for the follow-up task', fieldType: 'textarea', requiredField: true },\n] } }];"
       },
       "id": "review-form-pick",
       "name": "Pick the oldest",
@@ -125,7 +125,7 @@
         "sendBody": true,
         "contentType": "json",
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ email: $('Pick the oldest').first().json.email, decision: $json['Decision'], reviewer: $json['Your name'], owner_id: $json['HubSpot owner ID'], note: $json['Note for the follow-up task'], contact_verified: $json['I checked that this contact is real'] === 'yes' }) }}",
+        "jsonBody": "={{ JSON.stringify({ email: $('Pick the oldest').first().json.email, decision: $json['Decision'], reviewer: $json['Your name'], owner_id: $json['HubSpot owner ID'], note: $json['Note for the follow-up task'], contact_verified: $json['I checked that this contact is real'] === 'yes', messages: $('Pick the oldest').first().json.messages }) }}",
         "options": {
           "timeout": 120000,
           "redirect": {
@@ -149,7 +149,7 @@
       "parameters": {
         "operation": "completion",
         "completionTitle": "Saved",
-        "completionMessage": "={{ $json.stage === 'approved' ? 'Approved. The contact and task go to the CRM within a minute.' : 'Rejected. Nothing goes to the CRM.' }}",
+        "completionMessage": "={{ $json.last_decision.decision === 'approve' ? 'Approved. It goes to the CRM within a minute.' : 'Rejected. Nothing goes to the CRM.' }}",
         "options": {}
       },
       "id": "review-form-done",
@@ -166,7 +166,7 @@
       "parameters": {
         "operation": "completion",
         "completionTitle": "Not saved",
-        "completionMessage": "To approve, the contact must be checked, the owner ID must be a number, and the AI must not have scored the lead low.",
+        "completionMessage": "If a new message from this person arrived while you were reading, open the page again. To approve, the contact must be checked, the owner ID must be a number, and the AI must not have scored the lead low.",
         "options": {}
       },
       "id": "review-form-refused",

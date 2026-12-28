@@ -16,7 +16,7 @@ class Provider(LiveProvider):
 
     def assess(self, lead):
         saved = SAMPLES.get(lead['sources'][0]['text'])
-        if not self.ai_on or not saved:
+        if not self.ai_on or not saved or len(lead['sources']) > 1:
             raise ProviderError('No answer from the AI')
         return saved
 
@@ -59,7 +59,9 @@ def send(form):
     result = engine.ingest([{**{k: form[k] for k in ('email', 'company', 'first_name', 'last_name')}, 'sources': [{
         'id': 'contact-form', 'url': 'https://halcyon.example/contact', 'observed_at': now(), 'text': form['message']}]}])[0]
     if result['status'] == 'duplicate':
-        say(f"{result['email']} is already on file, so no second lead was made.")
+        say(f"{result['email']} sent this message before, so nothing was added.")
+    elif result['status'] == 'updated':
+        say(f"{form['first_name']} wrote again. The new message waits for a person.", 'wait')
     elif result['status'] == 'rejected':
         say(f"Turned away: {result['error']}.", 'bad')
     elif engine.snapshot()['leads'] and next(l for l in engine.snapshot()['leads'] if l['email'] == result['email']).get('assessment_failed'):
@@ -70,12 +72,14 @@ def send(form):
 
 
 def decide(email, decision, note):
+    known = next(l for l in engine.snapshot()['leads'] if l['email'] == email)['stage'] != 'pending_review'
     try:
         engine.review(email, decision, 'Demo visitor', '101', note, decision == 'approve')
     except ValueError as error:
         say(f'Not saved: {error}.', 'bad')
         return state()
-    say('Approved. A contact and a follow-up task are queued for the CRM.' if decision == 'approve' else 'Rejected. Nothing goes to the CRM.')
+    queued = 'A follow-up task is' if known else 'A contact and a follow-up task are'
+    say(f'Approved. {queued} queued for the CRM.' if decision == 'approve' else 'Rejected. Nothing goes to the CRM.')
     return run(True)
 
 

@@ -98,6 +98,52 @@
           },
           "conditions": [
             {
+              "id": "rejected",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "rejected",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "form-rejected",
+      "name": "Turned away?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ $json.error }}"
+      },
+      "id": "form-stop",
+      "name": "Form was turned away",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        780,
+        -180
+      ],
+      "notes": "Only failed runs are kept, so this run fails on purpose. The message can be read in it."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
               "id": "new",
               "leftValue": "={{ $json.status }}",
               "rightValue": "duplicate",
@@ -116,7 +162,7 @@
       "type": "n8n-nodes-base.filter",
       "typeVersion": 2.2,
       "position": [
-        520,
+        780,
         0
       ]
     },
@@ -129,7 +175,7 @@
         "sendBody": true,
         "contentType": "json",
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ title: $json.status === 'imported' ? 'New lead to review' : 'A lead was turned away', message: $json.status === 'imported' ? 'Open the review form to read it.' : $json.error, priority: 3 }) }}",
+        "jsonBody": "={{ JSON.stringify({ title: $json.status === 'updated' ? 'A lead wrote again' : 'New lead to review', message: 'Open the review form to read it.', priority: 3 }) }}",
         "options": {
           "timeout": 15000
         }
@@ -139,7 +185,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        780,
+        1040,
         0
       ],
       "notes": "The credential adds the ntfy topic. Alerts carry counts and links, never names or addresses."
@@ -159,6 +205,24 @@
     },
     "Save and assess": {
       "main": [
+        [
+          {
+            "node": "Turned away?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Turned away?": {
+      "main": [
+        [
+          {
+            "node": "Form was turned away",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "New lead",

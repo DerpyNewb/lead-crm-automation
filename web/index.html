@@ -87,7 +87,7 @@
     <section class="try" aria-labelledby="try-title">
       <h2 id="try-title">Four things to try</h2>
       <dl>
-        <div><dt>Send the same lead twice.</dt><dd>The second one is recognised by its email address, so the CRM never gets two copies.</dd></div>
+        <div><dt>Send the same lead twice.</dt><dd>The second one is recognised by its email address, so the CRM never gets two copies. Change the message first, and a person reads it before a follow-up task goes out.</dd></div>
         <div><dt>Switch the CRM off, then approve a lead.</dt><dd>The contact waits and is tried again after 2 minutes, then 4, then 8, up to once an hour. The third failure sends an alert. Switch it back on and press Retry now.</dd></div>
         <div><dt>Switch CRM replies off, then approve a lead.</dt><dd>The task reaches the CRM but the confirmation gets lost. Sending it again could make a second task, so the program stops and asks a person to look.</dd></div>
         <div><dt>Switch the AI check off, or write your own message.</dt><dd>The lead is kept and goes to a person without a score. No AI runs on this page: the four sample messages carry Gemini's real answers, saved in advance.</dd></div>
@@ -105,8 +105,10 @@
         <img src="img/deliveries.webp" width="1600" height="466" loading="lazy" alt="The delivery workflow in n8n: a schedule and a manual trigger run the queue, a filter keeps what needs a person, and one alert is sent.">
         <figcaption>The deliveries: every minute, with one alert when something needs a person.</figcaption>
       </figure>
-      <p><a href="https://github.com/DerpyNewb/lead-crm-automation">Source, setup and the operating guide on GitHub</a>. More projects at <a href="https://derpynewb.github.io/">derpynewb.github.io</a>.</p>
     </section>
   </main>
+  <footer class="full">
+    <p><a href="https://github.com/DerpyNewb/lead-crm-automation">Source, setup and the operating guide on GitHub</a>. More projects at <a href="https://derpynewb.github.io/">derpynewb.github.io</a>.</p>
+  </footer>
 </body>
 </html>

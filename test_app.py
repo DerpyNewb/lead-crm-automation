@@ -248,6 +248,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('&lt;script&gt;', shown['fields'][0]['html'])
         self.assertEqual(run([{**lead, 'stage': 'approved'}]), {'waiting': 0})
 
+        first = lead['sources'][0]
+        again = {**lead, 'stage': 'approved', 'unread': 1, 'sources': [first, {**first, 'text': 'The <b>tap</b> leaks'}]}
+        newer = {**lead, 'email': 'new@example.test', 'created_at': '2026-12-28T01:00:00Z'}
+        again['sources'][1]['observed_at'] = '2026-12-28T10:00:00+08:00'
+        shown = run([again])
+        html = shown['fields'][0]['html']
+        self.assertEqual(shown['messages'], 2)
+        self.assertLess(html.index('The &lt;b&gt;tap&lt;/b&gt; leaks'), html.index('Earlier messages'))
+        self.assertLess(html.index('Earlier messages'), html.index(first['text'][:20]))
+        self.assertNotIn('AI check', html)
+        self.assertEqual(run([again, newer])['email'], 'new@example.test')
+
+    def test_a_lead_who_writes_again_sends_an_alert_and_a_form_that_is_turned_away_is_kept(self):
+        workflow, nodes = self.workflow('form')
+        body = lambda **result: json.loads(self.evaluate(nodes['Send alert']['parameters']['jsonBody'], result))
+        self.assertEqual(body(status='updated', email='jane@example.test')['title'], 'A lead wrote again')
+        self.assertNotIn('jane', json.dumps(body(status='updated', email='jane@example.test')))
+        self.assertEqual(body(status='imported')['title'], 'New lead to review')
+        stop = workflow['connections']['Turned away?']['main'][0][0]['node']
+        self.assertEqual((nodes[stop]['type'], workflow['settings']['saveDataErrorExecution']), ('n8n-nodes-base.stopAndError', 'all'))
+
     def test_alerts_carry_no_names_or_addresses(self):
         _, nodes = self.workflow('dispatch')
         message = json.loads(self.evaluate(nodes['Send alert']['parameters']['jsonBody'], {

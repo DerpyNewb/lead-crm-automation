@@ -134,7 +134,7 @@ def make_server(engine, token, port=0):
                 return engine.event(body)
             fields = {
                 '/ingest': ({'records'}, {'records'}),
-                '/review': ({'email', 'decision', 'reviewer', 'owner_id', 'note', 'contact_verified', 'campaign_id'},
+                '/review': ({'email', 'decision', 'reviewer', 'owner_id', 'note', 'contact_verified', 'campaign_id', 'messages'},
                             {'email', 'decision', 'reviewer', 'owner_id', 'note'}),
                 '/dispatch': ({'scheduled'}, set()),
                 '/reconcile': ({'key', 'remote_id', 'retry'}, {'key'})}
@@ -151,7 +151,7 @@ def make_server(engine, token, port=0):
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = handle_route
 
-    # ponytail: serialized HTTP requests; leased jobs before multi-worker throughput.
+    # One request at a time. Move to leased jobs before running a second worker.
     return HTTPServer(('127.0.0.1', port), Handler)
 
 

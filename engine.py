@@ -109,6 +109,12 @@ def validate_assessment(value, sources):
     return {'fit': value['fit'], 'intent': value['intent'], 'summary': summary, 'evidence': clean}
 
 
+def stopped(lead, operation):
+    """After an unsubscribe only answers to the person's own later messages still go out."""
+    return (lead['stage'] == 'suppressed' and operation['kind'] in ('enroll', 'task')
+            and not operation['key'].startswith('message-task-'))
+
+
 class Engine:
     def __init__(self, db_path, provider):
         self.path, self.provider = Path(db_path), provider
@@ -166,6 +172,18 @@ class Engine:
         db.execute('INSERT OR IGNORE INTO operations(key,email,kind,payload) VALUES(?,?,?,?)',
                    (key, lead['email'], kind, encode(payload or {})))
 
+    def assess(self, lead):
+        lead.pop('assessment_failed', None)
+        for _ in range(2):
+            try:
+                lead['assessment'] = validate_assessment(self.provider.assess(lead), lead['sources'])
+                return
+            except Exception as exc:
+                # Other errors can quote the lead, so only their kind is kept.
+                why = str(exc) if hasattr(exc, 'uncertain') else type(exc).__name__
+        lead.update(assessment=UNASSESSED, assessment_failed=True)
+        self.failure('assess', f'The AI check failed twice ({why}); the lead was kept for a person to read')
+
     def ingest(self, records):
         if not isinstance(records, list) or not 1 <= len(records) <= 100:
             raise ValueError('records must contain one to one hundred leads')
@@ -174,28 +192,28 @@ class Engine:
             try:
                 lead = normalize(record)
                 with self.database() as db:
-                    if db.execute('SELECT 1 FROM leads WHERE email=?', (lead['email'],)).fetchone():
+                    row = db.execute('SELECT data FROM leads WHERE email=?', (lead['email'],)).fetchone()
+                if row:
+                    sent, lead = lead['sources'], json.loads(row['data'])
+                    read = {source['text'] for source in lead['sources']}
+                    new = {source['text']: {**source, 'id': 'message-' + hashlib.sha256(source['text'].encode()).hexdigest()[:12]}
+                           for source in sent if source['text'] not in read}
+                    if not new:
                         results.append({'email': lead['email'], 'status': 'duplicate'})
                         continue
-                for last_try in (False, True):
-                    try:
-                        assessment = self.provider.assess(lead)
-                        break
-                    except Exception as exc:
-                        if last_try:
-                            assessment = UNASSESSED
-                            lead['assessment_failed'] = True
-                            # Other errors can quote the lead, so only their kind is kept.
-                            why = str(exc) if hasattr(exc, 'uncertain') else type(exc).__name__
-                            self.failure('assess', f'The AI check failed twice ({why}); the lead was kept for a person to read')
-                lead.update(assessment=validate_assessment(assessment, lead['sources']),
-                            stage='pending_review', contact_validity='syntax_only',
-                            created_at=now(), history=[])
+                    lead['sources'] += new.values()
+                    if lead['stage'] != 'pending_review' or lead.get('unread'):
+                        lead['unread'] = lead.get('unread', 0) + len(new)
+                    if lead['stage'] == 'rejected':
+                        lead['stage'] = 'pending_review'
+                else:
+                    lead.update(stage='pending_review', contact_validity='syntax_only',
+                                created_at=now(), history=[])
+                if lead['stage'] == 'pending_review':
+                    self.assess(lead)
                 with self.database() as db:
-                    result = db.execute('INSERT OR IGNORE INTO leads VALUES(?,?)',
-                                        (lead['email'], encode(lead)))
-                    status = 'imported' if result.rowcount else 'duplicate'
-                results.append({'email': lead['email'], 'status': status})
+                    db.execute('INSERT OR REPLACE INTO leads VALUES(?,?)', (lead['email'], encode(lead)))
+                results.append({'email': lead['email'], 'status': 'updated' if row else 'imported'})
             except Exception as exc:
                 message = str(exc) if isinstance(exc, ValueError) else 'Lead could not be saved'
                 self.failure('ingest', message)
@@ -203,7 +221,8 @@ class Engine:
         return results
 
     def review(self, email, decision, reviewer, owner_id, note,
-               contact_verified=False, campaign_id=None):
+               contact_verified=False, campaign_id=None, messages=None):
+        """Save a person's decision. `messages` is how many messages they were shown."""
         email = email_address(email)
         reviewer, note = text(reviewer, 'reviewer', 200), text(note, 'review note', 2000)
         if decision not in ('approve', 'reject'):
@@ -217,25 +236,37 @@ class Engine:
         with self.database() as db:
             db.execute('BEGIN IMMEDIATE')
             lead = self.load(db, email)
+            if messages is not None and messages != len(lead['sources']):
+                raise ValueError('a new message arrived; read it before deciding')
+            first = lead['stage'] == 'pending_review'
             requested = {'reviewer': reviewer, 'owner_id': owner_id, 'note': note,
                          'contact_verified': contact_verified, 'campaign_id': campaign_id,
                          'decision': decision}
-            if lead['stage'] != 'pending_review':
-                existing = lead.get('approval', {})
+            if not first and not lead.get('unread'):
+                existing = lead.get('last_decision', lead.get('approval', {}))
                 if all(existing.get(k) == v for k, v in requested.items()):
                     return lead
                 raise ValueError('lead already reviewed; conflicting decisions require manual review')
-            if decision == 'approve' and lead['assessment']['fit'] not in ('high', 'medium') and not lead.get('assessment_failed'):
+            if not first and campaign_id not in (None, lead.get('campaign_id')):
+                raise ValueError('a campaign can only start with the first approval')
+            if first and decision == 'approve' and lead['assessment']['fit'] not in ('high', 'medium') and not lead.get('assessment_failed'):
                 raise ValueError('only high or medium fit leads, or ones the AI could not check, can be approved')
-            lead['approval'] = {**requested, 'reviewed_at': now()}
-            lead['stage'] = 'approved' if decision == 'approve' else 'rejected'
-            if decision == 'approve':
+            lead.update(last_decision=requested, unread=0)
+            if first or decision == 'approve':
+                lead['approval'] = {**requested, 'reviewed_at': now()}
+            due_at = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+            if first:
+                lead['stage'] = 'approved' if decision == 'approve' else 'rejected'
+            elif decision == 'approve':
+                self.queue(db, f'message-task-{len(lead["sources"])}:{email}', lead, 'task', {
+                    'subject': 'Answer a new message from this contact', 'body': note, 'due_at': due_at})
+            if first and decision == 'approve':
                 lead['contact_validity'] = 'reviewer_verified'
                 lead['campaign_id'] = campaign_id
                 self.queue(db, f'contact:{email}', lead, 'contact')
                 self.queue(db, f'initial-task:{email}', lead, 'task', {
                     'subject': 'Review approved property management prospect',
-                    'body': note, 'due_at': (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
+                    'body': note, 'due_at': due_at})
                 if campaign_id:
                     self.queue(db, f'enroll:{email}', lead, 'enroll')
             self.save(db, lead)
@@ -274,7 +305,7 @@ class Engine:
                 lead['history'].append({**data, 'received_at': now(), 'key': key})
                 if kind in ('email_bounced', 'lead_unsubscribed'):
                     lead['stage'], lead['suppression_reason'] = 'suppressed', kind
-                    db.execute("UPDATE operations SET status='cancelled' WHERE email=? AND kind IN ('enroll','task') AND status IN ('pending','failed')", (lead['email'],))
+                    db.execute("UPDATE operations SET status='cancelled' WHERE email=? AND kind IN ('enroll','task') AND key NOT LIKE 'message-task-%' AND status IN ('pending','failed')", (lead['email'],))
                     self.queue(db, f'suppress:{lead["email"]}', lead, 'suppress')
                 elif lead['stage'] != 'suppressed' and kind == 'reply_received':
                     lead['stage'] = 'replied'
@@ -319,7 +350,7 @@ class Engine:
                 if operation['status'] not in ('pending', 'failed'):
                     continue
                 lead = self.load(db, operation['email'])
-                if lead['stage'] == 'suppressed' and operation['kind'] in ('enroll', 'task'):
+                if stopped(lead, operation):
                     db.execute("UPDATE operations SET status='cancelled' WHERE key=?", (operation['key'],))
                     continue
                 if operation['kind'] != 'suppress':
@@ -327,14 +358,14 @@ class Engine:
                     if blocked:
                         continue
                 db.execute("UPDATE operations SET status='processing',attempts=attempts+1 WHERE key=?", (operation['key'],))
-            # ponytail: one SQLite writer during provider calls; leased jobs before multi-worker throughput.
+            # One SQLite writer during provider calls. Move to leased jobs before running a second worker.
             with self.database() as db:
                 db.execute('BEGIN IMMEDIATE')
                 lead = self.load(db, operation['email'])
                 current = db.execute('SELECT status FROM operations WHERE key=?', (operation['key'],)).fetchone()
                 if current['status'] != 'processing':
                     continue
-                if (operation['kind'] == 'enroll' and lead['stage'] != 'approved') or (operation['kind'] == 'task' and lead['stage'] == 'suppressed'):
+                if (operation['kind'] == 'enroll' and lead['stage'] != 'approved') or stopped(lead, operation):
                     db.execute("UPDATE operations SET status='cancelled' WHERE key=?", (operation['key'],))
                     continue
                 attempts = operation['attempts'] + 1

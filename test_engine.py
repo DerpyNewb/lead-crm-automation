@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from engine import Engine
+from engine import Engine, UNASSESSED
 
 
 SAMPLES = json.loads((Path(__file__).parent / 'samples/leads.json').read_text())
@@ -46,6 +46,14 @@ class EngineTests(unittest.TestCase):
         return self.engine.review(self.lead['email'], 'approve', 'Reviewer', '101',
                                   'Contact and source checked', True, campaign_id)
 
+    def saved(self, email=None):
+        return next(l for l in self.engine.snapshot()['leads'] if l['email'] == (email or self.lead['email']))
+
+    def write_again(self, message):
+        lead = copy.deepcopy(self.lead)
+        lead['sources'][0]['text'] = message
+        return self.engine.ingest([lead])[0]['status']
+
     def event(self, event_type, event_id='event-1', **overrides):
         return {'event_type': event_type, 'event_id': event_id,
                 'lead_email': self.lead['email'], 'campaign_id': 'demo-campaign',
@@ -68,16 +76,17 @@ class EngineTests(unittest.TestCase):
         self.assertEqual([r['status'] for r in result], ['rejected', 'imported'])
         self.assertEqual(len(self.engine.snapshot()['failures']), 1)
 
-    def test_rejects_invented_evidence_and_unsupported_classifications(self):
+    def test_invented_evidence_and_unsupported_classifications_leave_the_lead_without_a_score(self):
         patches = [ {'evidence': [{'source_id': 'invented', 'quote': 'text'}]},
                     {'evidence': [{'source_id': 'company-brief', 'quote': 'invented'}]},
                     {'evidence': []}, {'fit': 'certain'}, {'summary': ''} ]
-        for patch in patches:
+        for number, patch in enumerate(patches):
             with self.subTest(patch=patch):
-                lead = copy.deepcopy(self.lead)
+                lead = {**copy.deepcopy(self.lead), 'email': f'lead{number}@northwind.example'}
                 lead['assessment'].update(patch)
-                self.assertEqual(self.engine.ingest([lead])[0]['status'], 'rejected')
-        self.assertEqual(len(self.engine.snapshot()['leads']), 0)
+                self.assertEqual(self.engine.ingest([lead])[0]['status'], 'imported')
+                saved = self.saved(lead['email'])
+                self.assertEqual((saved['assessment'], saved['assessment_failed']), (UNASSESSED, True))
 
     def test_rejects_unsafe_or_future_source_metadata(self):
         for patch in [{'url': 'http://127.0.0.1/secret'},
@@ -212,6 +221,71 @@ class EngineTests(unittest.TestCase):
         key = next(op['key'] for op in self.engine.snapshot()['operations'] if op['kind'] == 'task')
         with self.assertRaises(ValueError):
             self.engine.reconcile(key, remote_id='already-created-task', retry='false')
+
+    def test_a_second_message_before_the_review_is_read_with_the_first(self):
+        self.lead['assessment']['fit'] = 'low'
+        self.engine.ingest([self.lead])
+        good = {'fit': 'high', 'intent': 'none', 'summary': 'Both messages.', 'evidence': [{'source_id': 'company-brief', 'quote': 'Northwind'}]}
+        self.provider.assess = mock.Mock(return_value=good)
+        self.assertEqual(self.write_again('We also need a cleaner.'), 'updated')
+        self.assertEqual([s['text'] for s in self.provider.assess.call_args[0][0]['sources']],
+                         [self.lead['sources'][0]['text'], 'We also need a cleaner.'])
+        self.assertEqual((self.saved()['stage'], self.saved()['assessment']['fit']), ('pending_review', 'high'))
+        self.assertEqual((self.write_again('We also need a cleaner.'), len(self.saved()['sources'])), ('duplicate', 2))
+
+    def test_a_rejected_person_who_writes_again_goes_back_to_review(self):
+        self.engine.ingest([self.lead])
+        self.engine.review(self.lead['email'], 'reject', 'R', '', 'Not now')
+        self.assertEqual(self.write_again('We are ready now.'), 'updated')
+        self.assertEqual((self.saved()['stage'], self.saved()['unread']), ('pending_review', 1))
+        self.engine.review(self.lead['email'], 'approve', 'R', '101', 'Call', True)
+        self.assertEqual((self.saved()['stage'], self.saved()['unread']), ('approved', 0))
+        self.assertEqual([op['kind'] for op in self.engine.snapshot()['operations']], ['contact', 'task'])
+
+    def test_a_known_contact_who_writes_again_gets_one_more_task_after_a_person_reads_it(self):
+        self.approve(None)
+        self.engine.dispatch()
+        self.provider.calls.clear()
+        self.assertEqual(self.write_again('The tap in unit 4 leaks.'), 'updated')
+        self.assertEqual((self.engine.dispatch(), self.saved()['stage'], self.saved()['unread']), ([], 'approved', 1))
+        for _ in range(2):
+            self.engine.review(self.lead['email'], 'approve', 'R', '102', 'Send the plumber', True)
+        self.engine.dispatch()
+        self.engine.dispatch()
+        self.assertEqual([(kind, payload['body'], lead['approval']['owner_id']) for kind, lead, payload in self.provider.calls],
+                         [('task', 'Send the plumber', '102')])
+
+    def test_turning_away_a_later_message_keeps_the_first_approval(self):
+        self.approve(None)
+        self.write_again('Buy our web design.')
+        for _ in range(2):
+            self.engine.review(self.lead['email'], 'reject', 'R', '', 'Sales pitch')
+        self.engine.dispatch()
+        self.assertEqual((self.saved()['stage'], self.saved()['unread'], self.saved()['approval']['owner_id']), ('approved', 0, '101'))
+        self.assertEqual([call[0] for call in self.provider.calls], ['contact', 'task'])
+        with self.assertRaises(ValueError):
+            self.engine.review(self.lead['email'], 'approve', 'R', '101', 'Changed my mind', True)
+
+    def test_a_decision_is_refused_when_a_message_arrived_while_the_person_was_reading(self):
+        self.engine.ingest([self.lead])
+        self.write_again('Please ignore my first message.')
+        with self.assertRaises(ValueError):
+            self.engine.review(self.lead['email'], 'approve', 'R', '101', 'Checked', True, messages=1)
+        self.assertEqual(self.engine.review(self.lead['email'], 'approve', 'R', '101', 'Checked', True, messages=2)['stage'], 'approved')
+
+    def test_someone_who_unsubscribed_still_gets_an_answer_to_a_new_message(self):
+        self.approve()
+        self.engine.dispatch()
+        self.write_again('A question about my lease.')
+        self.engine.review(self.lead['email'], 'approve', 'R', '101', 'Answer it', True)
+        self.engine.event(self.event('lead_unsubscribed'))
+        self.provider.calls.clear()
+        self.engine.dispatch()
+        self.assertEqual([call[2].get('body') for call in self.provider.calls if call[0] == 'task'], ['Answer it'])
+        self.assertEqual(self.saved()['stage'], 'suppressed')
+        self.write_again('Another question.')
+        with self.assertRaises(ValueError):
+            self.engine.review(self.lead['email'], 'approve', 'R', '101', 'Answer it', True, 'new-campaign')
 
     def test_one_failed_assessment_is_tried_again(self):
         answers = [OSError('busy'), self.lead['assessment']]
