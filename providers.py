@@ -89,7 +89,8 @@ class LiveProvider:
             raise ProviderError('Live outreach disabled')
         if kind in ('contact', 'task'):
             headers = {'Authorization': f'Bearer {self._required("HUBSPOT_ACCESS_TOKEN")}'}
-            base = 'https://api.hubapi.com/crm/v3/objects/'
+            base = self.environ.get('HUBSPOT_BASE_URL', '').strip() or 'https://api.hubapi.com'
+            base += '/crm/objects/2026-09/'
         else:
             headers = {'Authorization': f'Bearer {self._required("INSTANTLY_API_KEY")}'}
             base = 'https://api.instantly.ai/api/v2/'

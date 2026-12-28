@@ -9,6 +9,12 @@ import sqlite3
 from urllib.parse import urlsplit
 
 
+ALERT_AFTER = 3
+CLOCK_DRIFT = timedelta(minutes=5)
+UNASSESSED = {'fit': 'unknown', 'intent': 'unknown', 'evidence': [],
+              'summary': 'The AI check did not finish, so a person has to read this one.'}
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -32,7 +38,7 @@ def timestamp(value):
         result = datetime.fromisoformat(value.replace('Z', '+00:00'))
     except ValueError:
         raise ValueError('timestamp must be ISO 8601') from None
-    if result.tzinfo is None or 'T' not in value or result > datetime.now(timezone.utc):
+    if result.tzinfo is None or 'T' not in value or result > datetime.now(timezone.utc) + CLOCK_DRIFT:
         raise ValueError('timestamp must include a timezone and not be in the future')
     return result.isoformat()
 
@@ -114,17 +120,20 @@ class Engine:
                 CREATE TABLE IF NOT EXISTS operations (
                     key TEXT PRIMARY KEY, email TEXT NOT NULL, kind TEXT NOT NULL,
                     payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-                    result TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT);
+                    result TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, retry_at TEXT);
                 CREATE TABLE IF NOT EXISTS events (key TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS failures (
                     id INTEGER PRIMARY KEY, stage TEXT, message TEXT, created_at TEXT);
             ''')
+            if 'retry_at' not in [column['name'] for column in db.execute('PRAGMA table_info(operations)')]:
+                db.execute('ALTER TABLE operations ADD COLUMN retry_at TEXT')
             mode = db.execute('SELECT mode FROM metadata').fetchone()
             if mode and mode['mode'] != provider.mode:
                 raise ValueError('database mode differs from provider; use a separate database')
             if not mode:
                 db.execute('INSERT INTO metadata VALUES (?)', (provider.mode,))
-            db.execute("UPDATE operations SET status='uncertain', error='Interrupted delivery; reconcile before retry' WHERE status='processing'")
+            db.execute("""UPDATE operations SET status=CASE kind WHEN 'contact' THEN 'failed' ELSE 'uncertain' END,
+                error='Interrupted delivery' WHERE status='processing'""")
 
     @contextmanager
     def database(self):
@@ -168,7 +177,12 @@ class Engine:
                     if db.execute('SELECT 1 FROM leads WHERE email=?', (lead['email'],)).fetchone():
                         results.append({'email': lead['email'], 'status': 'duplicate'})
                         continue
-                assessment = self.provider.assess(lead)
+                try:
+                    assessment = self.provider.assess(lead)
+                except Exception:
+                    assessment = UNASSESSED
+                    lead['assessment_failed'] = True
+                    self.failure('assess', 'The AI check did not finish; the lead was kept for a person to read')
                 lead.update(assessment=validate_assessment(assessment, lead['sources']),
                             stage='pending_review', contact_validity='syntax_only',
                             created_at=now(), history=[])
@@ -178,7 +192,7 @@ class Engine:
                     status = 'imported' if result.rowcount else 'duplicate'
                 results.append({'email': lead['email'], 'status': status})
             except Exception as exc:
-                message = str(exc) if isinstance(exc, ValueError) else 'Assessment provider failed; check configuration or provider availability'
+                message = str(exc) if isinstance(exc, ValueError) else 'Lead could not be saved'
                 self.failure('ingest', message)
                 results.append({'status': 'rejected', 'error': message})
         return results
@@ -206,8 +220,8 @@ class Engine:
                 if all(existing.get(k) == v for k, v in requested.items()):
                     return lead
                 raise ValueError('lead already reviewed; conflicting decisions require manual review')
-            if decision == 'approve' and lead['assessment']['fit'] not in ('high', 'medium'):
-                raise ValueError('only high or medium fit leads can be approved')
+            if decision == 'approve' and lead['assessment']['fit'] not in ('high', 'medium') and not lead.get('assessment_failed'):
+                raise ValueError('only high or medium fit leads, or ones the AI could not check, can be approved')
             lead['approval'] = {**requested, 'reviewed_at': now()}
             lead['stage'] = 'approved' if decision == 'approve' else 'rejected'
             if decision == 'approve':
@@ -281,13 +295,18 @@ class Engine:
             if lead['stage'] == 'approved':
                 lead['stage'] = 'enrolled'
             self.queue(db, f'enrollment-contact:{lead["email"]}', lead, 'contact')
-        db.execute("UPDATE operations SET status='done',result=?,error=NULL WHERE key=?", (encode(result), operation['key']))
+        db.execute("UPDATE operations SET status='done',result=?,error=NULL,retry_at=NULL WHERE key=?", (encode(result), operation['key']))
         self.save(db, lead)
 
-    def dispatch(self):
+    def dispatch(self, scheduled=False):
+        """Deliver waiting work. A scheduled run leaves failed work alone until its retry time."""
+        if not isinstance(scheduled, bool):
+            raise ValueError('scheduled must be a boolean')
         outcomes = []
         with self.database() as db:
-            candidates = db.execute("SELECT key FROM operations WHERE status IN ('pending','failed') ORDER BY CASE WHEN kind='suppress' THEN 0 ELSE 1 END, rowid").fetchall()
+            candidates = db.execute("""SELECT key FROM operations WHERE status IN ('pending','failed')
+                AND (NOT ? OR retry_at IS NULL OR retry_at<=?)
+                ORDER BY CASE WHEN kind='suppress' THEN 0 ELSE 1 END, rowid""", (scheduled, now())).fetchall()
         for candidate in candidates:
             with self.database() as db:
                 db.execute('BEGIN IMMEDIATE')
@@ -313,17 +332,23 @@ class Engine:
                 if (operation['kind'] == 'enroll' and lead['stage'] != 'approved') or (operation['kind'] == 'task' and lead['stage'] == 'suppressed'):
                     db.execute("UPDATE operations SET status='cancelled' WHERE key=?", (operation['key'],))
                     continue
+                attempts = operation['attempts'] + 1
                 try:
                     result = self.provider.execute(operation['kind'], lead, json.loads(operation['payload']))
                     self.finish(db, operation, result)
-                    outcomes.append({'key': operation['key'], 'status': 'done'})
+                    outcomes.append({'key': operation['key'], 'status': 'done', 'attempts': attempts, 'alert': False})
                 except Exception as exc:
-                    uncertain = getattr(exc, 'uncertain', True)
+                    # A contact is looked up by email before every write, so repeating it cannot make a second one.
+                    uncertain = getattr(exc, 'uncertain', True) and operation['kind'] != 'contact'
                     status = 'uncertain' if uncertain else 'failed'
-                    message = 'Provider delivery uncertain; reconcile before retry' if uncertain else 'Provider rejected operation; correct configuration or data before retry'
-                    db.execute('UPDATE operations SET status=?,error=? WHERE key=?', (status, message, operation['key']))
+                    message = 'The provider may have saved this; check there before retrying' if uncertain else \
+                        'The provider was unavailable or refused this; it will be retried'
+                    retry_at = (datetime.now(timezone.utc) + timedelta(minutes=min(2 ** attempts, 60))).isoformat()
+                    db.execute('UPDATE operations SET status=?,error=?,retry_at=? WHERE key=?',
+                               (status, message, retry_at, operation['key']))
                     db.execute('INSERT INTO failures(stage,message,created_at) VALUES(?,?,?)', (operation['kind'], message, now()))
-                    outcomes.append({'key': operation['key'], 'status': status})
+                    outcomes.append({'key': operation['key'], 'status': status, 'attempts': attempts,
+                                     'alert': uncertain or attempts == ALERT_AFTER})
         return outcomes
 
     def reconcile(self, key, remote_id=None, retry=False):
@@ -338,7 +363,7 @@ class Engine:
             if not operation or operation['status'] not in ('uncertain', 'failed'):
                 raise ValueError('operation is not awaiting reconciliation')
             if retry:
-                db.execute("UPDATE operations SET status='pending',error=NULL WHERE key=?", (key,))
+                db.execute("UPDATE operations SET status='pending',error=NULL,retry_at=NULL WHERE key=?", (key,))
             else:
                 self.finish(db, operation, {'id': text(remote_id, 'remote ID', 200), 'reconciled_at': now()})
             return {'key': key, 'status': 'pending' if retry else 'done'}

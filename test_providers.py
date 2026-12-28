@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import unittest
 
+from hubspot_setup import setup
 from providers import DemoProvider, LiveProvider, ProviderError, http_request
 
 
@@ -98,8 +99,8 @@ class ProviderTests(unittest.TestCase):
         provider, http = self.live((200, {'id': '42'}), (200, {'id': '42'}))
         self.assertEqual(provider.execute('contact', LEAD, {}), {'id': '42'})
         lookup, patch = http.calls
-        self.assertEqual(lookup[:2], ('GET', 'https://api.hubapi.com/crm/v3/objects/contacts/jane%40example.test?idProperty=email'))
-        self.assertEqual(patch[:2], ('PATCH', 'https://api.hubapi.com/crm/v3/objects/contacts/42'))
+        self.assertEqual(lookup[:2], ('GET', 'https://api.hubapi.com/crm/objects/2026-09/contacts/jane%40example.test?idProperty=email'))
+        self.assertEqual(patch[:2], ('PATCH', 'https://api.hubapi.com/crm/objects/2026-09/contacts/42'))
         self.assertEqual(patch[2]['Authorization'], 'Bearer hub-secret')
         props = patch[3]['properties']
         self.assertNotIn('lifecyclestage', props)
@@ -114,19 +115,30 @@ class ProviderTests(unittest.TestCase):
     def test_contact_404_creates_but_other_read_errors_never_create(self):
         provider, http = self.live((404, {'message': 'Not found'}), (201, {'id': 'new'}))
         self.assertEqual(provider.execute('contact', LEAD, {}), {'id': 'new'})
-        self.assertEqual(http.calls[1][:2], ('POST', 'https://api.hubapi.com/crm/v3/objects/contacts'))
+        self.assertEqual(http.calls[1][:2], ('POST', 'https://api.hubapi.com/crm/objects/2026-09/contacts'))
         provider, http = self.live((401, {'message': 'secret'}))
         with self.assertRaises(ProviderError) as caught:
             provider.execute('contact', LEAD, {})
         self.assertFalse(caught.exception.uncertain)
         self.assertEqual(len(http.calls), 1)
 
+    def test_hubspot_setup_creates_missing_fields_and_explains_a_weak_key(self):
+        owners = (200, {'results': [{'id': '9', 'firstName': 'Ana', 'lastName': 'Demo'}]})
+        http = HTTPDouble((200, {}), (201, {}), (409, {}), (201, {}), (201, {}), (201, {}), owners)
+        lines = list(setup('fictional', http))
+        self.assertEqual(lines[1], 'automation_fit: already there')
+        self.assertEqual(lines[-1], 'Owner ID 9: Ana Demo')
+        self.assertEqual([call[3]['name'] for call in http.calls if call[0] == 'POST'], [
+            'automation_stage', 'automation_fit', 'automation_intent', 'automation_summary', 'automation_evidence'])
+        with self.assertRaisesRegex(SystemExit, 'crm.schemas.contacts.write'):
+            list(setup('fictional', HTTPDouble((200, {}), (403, {}))))
+
     def test_owned_task_is_associated_to_contact(self):
         provider, http = self.live((201, {'id': 'task-1'}))
         payload = {'subject': 'Follow up', 'body': 'Review source', 'due_at': '2026-10-14T00:00:00Z'}
         self.assertEqual(provider.execute('task', LEAD, payload), {'id': 'task-1'})
         method, url, headers, body = http.calls[0]
-        self.assertEqual((method, url), ('POST', 'https://api.hubapi.com/crm/v3/objects/tasks'))
+        self.assertEqual((method, url), ('POST', 'https://api.hubapi.com/crm/objects/2026-09/tasks'))
         self.assertEqual(body['properties']['hubspot_owner_id'], '101')
         self.assertEqual(body['properties']['hs_timestamp'], payload['due_at'])
         self.assertEqual(body['properties']['hs_task_subject'], payload['subject'])

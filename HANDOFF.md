@@ -1,15 +1,17 @@
-# Lead-to-CRM Handoff
+# Handoff
 
-Last updated: 2026-10-13.
+Last updated: 28 December 2026.
 
-Repository: `lead-crm-automation`, branch `main`. GitHub target: `DerpyNewb/lead-crm-automation`. The user selected HubSpot, authorized brainstorming, planning, and implementation, and requested publication to GitHub on 2026-10-13.
+**State:** the engine, the Docker stack, the seven n8n workflows and the browser demo work against a stand-in HubSpot and the real Gemini API. README.md lists what has been tested.
 
-Implemented: Python standard-library intake/evidence validation, SQLite-backed approvals and operation receipts, demo/live mode separation, HubSpot contact/task adapters, Gemini supplied-source assessment, Instantly enrollment/blocklist adapters, authenticated loopback API/CLI, four inactive n8n exports, fictional fixtures, asserted offline demonstration, setup instructions, and colleague SOP.
+**Next:** a HubSpot service key. Follow "HubSpot" in SETUP.md, send one made-up lead through, and tick the boxes at the end of that file. Then replace "Not yet run against a real HubSpot account" in the README with what happened.
 
-Verification: 38 unittest checks and the offline demonstration passed on 2026-10-13. Independent review reproduced a suppression/claim race and a string retry flag causing duplicate work; both have regression tests and fixes. Review also checked server error classification after the API implementation was finalized.
+**Not tried yet:** pressing **Retry** on a failed run in n8n, which SOP.md recommends. n8n keeps the data of failed runs for it.
 
-Limits: no live account calls, actual n8n import/execution, public server, campaign activation, or email sending. `output/demo-run.json` is generated, ignored, and explicitly fixture-backed. Demo uses zero external calls. Instantly enrollment requires both human approval and `ALLOW_OUTREACH=true`; active campaigns can send when a lead is enrolled. Do not connect or dispatch live operations without deliberately configured test accounts.
+**Good to know**
 
-Next account-dependent work: follow SETUP.md, create HubSpot custom properties, assign a real owner, configure model/API credentials and an Instantly test campaign, import the n8n exports, and record controlled connected runs. Do not pass simulated receipts or screenshots off as live integrations. Use separate databases for demo and live.
-
-Current simplifications: manually supplied sources, manually verified contacts, a serialized local dispatcher, contact stages rather than deals, no frontend. Enrollment queues a CRM stage update for the next dispatch; run dispatch until pending operations are drained. Read SOP.md before reconciliation; ambiguous writes require provider inspection.
+- The rules live in `engine.py`. The workflows only carry data, so change a rule there and add a test.
+- `web/samples.json` holds Gemini's real answers for the four demo messages. `python web/make_samples.py` asks again.
+- The demo page loads Pyodide 314.0.8 from jsDelivr. When changing the version, play through every breaker once.
+- `python stack.py` puts back the workflows from this folder, including over changes made in n8n.
+- One contact step may be repeated safely, because it is looked up by email. Tasks may not. Keep that difference if another CRM is added.

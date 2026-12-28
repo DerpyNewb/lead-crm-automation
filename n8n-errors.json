@@ -1,0 +1,88 @@
+{
+  "id": "leadCrmErrors001",
+  "name": "Alert when a workflow breaks",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "error-trigger",
+      "name": "When a workflow fails",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { workflow, execution } = $input.first().json;\nif (execution?.mode !== 'trigger') return $input.all();\nconst sent = $getWorkflowStaticData('global');\nif (Date.now() - (sent[workflow.id] ?? 0) < 60 * 60 * 1000) return [];\nsent[workflow.id] = Date.now();\nreturn $input.all();"
+      },
+      "id": "error-once-an-hour",
+      "name": "Once an hour for scheduled runs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        0
+      ],
+      "notes": "The queue runs every minute. A failed form or review always gets through, because each one is a different lead."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://ntfy.sh/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: 'Workflow failed: ' + $json.workflow.name, message: 'Stopped at ' + ($json.execution?.lastNodeExecuted ?? 'the trigger') + '. ' + ($json.execution?.url ?? ''), priority: 5 }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "error-alert",
+      "name": "Send alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        0
+      ],
+      "notes": "The credential adds the ntfy topic. Alerts carry counts and links, never names or addresses."
+    }
+  ],
+  "connections": {
+    "When a workflow fails": {
+      "main": [
+        [
+          {
+            "node": "Once an hour for scheduled runs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Once an hour for scheduled runs": {
+      "main": [
+        [
+          {
+            "node": "Send alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "pinData": {}
+}

@@ -1,19 +1,205 @@
 {
   "id": "leadCrmDispatch001",
-  "name": "Manually dispatch local durable queue",
+  "name": "Send approved leads to the CRM",
   "active": false,
   "nodes": [
     {
-      "parameters": {}, "id": "dispatch-trigger", "name": "Manual Dispatch", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [0, 0],
-      "notes": "Run only after reviewing pending operations. This wrapper assumes n8n and the engine share the same host network."
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "dispatch-schedule",
+      "name": "Every minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
     },
     {
-      "parameters": {"method": "POST", "url": "http://127.0.0.1:8765/dispatch", "authentication": "genericCredentialType", "genericAuthType": "httpHeaderAuth", "sendBody": true, "contentType": "json", "specifyBody": "json", "jsonBody": "{}", "options": {"timeout": 120000, "redirect": {"redirect": {"followRedirects": false}}, "response": {"response": {"fullResponse": true, "neverError": true, "responseFormat": "json"}}}},
-      "id": "dispatch-engine", "name": "Call Engine", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [260, 0],
-      "notes": "Select a Header Auth credential: Authorization = Bearer <ENGINE_API_TOKEN>. Inspect returned statusCode and body; uncertain writes require reconciliation."
+      "parameters": {},
+      "id": "dispatch-trigger",
+      "name": "Retry now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "notes": "Skips the waiting time. Use it after fixing the cause of a failure."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/dispatch",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ scheduled: $('Every minute').isExecuted }) }}",
+        "options": {
+          "timeout": 120000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "id": "dispatch-engine",
+      "name": "Run the queue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        100
+      ],
+      "notes": "If the engine itself is down this node fails, and the error workflow sends an alert."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "alert",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "dispatch-filter",
+      "name": "Needs a person",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "options": {}
+      },
+      "id": "dispatch-count",
+      "name": "One message",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        780,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://ntfy.sh/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: 'CRM delivery needs a look', message: $json.data.length + ' step(s) stuck: ' + $json.data.map(o => o.key.split(':')[0] + ' ' + o.status).join(', '), priority: 4 }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "dispatch-alert",
+      "name": "Send alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1040,
+        100
+      ],
+      "notes": "The credential adds the ntfy topic. Alerts carry counts and links, never names or addresses."
     }
   ],
-  "connections": {"Manual Dispatch": {"main": [[{"node": "Call Engine", "type": "main", "index": 0}]]}},
-  "settings": {"executionOrder": "v1", "saveDataErrorExecution": "none", "saveDataSuccessExecution": "none", "saveManualExecutions": false, "saveExecutionProgress": false},
+  "connections": {
+    "Every minute": {
+      "main": [
+        [
+          {
+            "node": "Run the queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry now": {
+      "main": [
+        [
+          {
+            "node": "Run the queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run the queue": {
+      "main": [
+        [
+          {
+            "node": "Needs a person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs a person": {
+      "main": [
+        [
+          {
+            "node": "One message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One message": {
+      "main": [
+        [
+          {
+            "node": "Send alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "errorWorkflow": "leadCrmErrors001"
+  },
   "pinData": {}
 }

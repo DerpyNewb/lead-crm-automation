@@ -1,5 +1,6 @@
 import copy
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import tempfile
@@ -85,6 +86,10 @@ class EngineTests(unittest.TestCase):
             lead = copy.deepcopy(self.lead)
             lead['sources'][0].update(patch)
             self.assertEqual(self.engine.ingest([lead])[0]['status'], 'rejected')
+
+    def test_a_sender_whose_clock_runs_slightly_fast_is_not_turned_away(self):
+        self.lead['sources'][0]['observed_at'] = (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat()
+        self.assertEqual(self.engine.ingest([self.lead])[0]['status'], 'imported')
 
     def test_approval_requires_human_contact_verification_and_owner(self):
         self.engine.ingest([self.lead])
@@ -206,6 +211,58 @@ class EngineTests(unittest.TestCase):
         key = next(op['key'] for op in self.engine.snapshot()['operations'] if op['kind'] == 'task')
         with self.assertRaises(ValueError):
             self.engine.reconcile(key, remote_id='already-created-task', retry='false')
+
+    def test_an_unavailable_assessment_keeps_the_lead_for_a_person(self):
+        def down(lead):
+            raise TimeoutError('model unavailable')
+        self.provider.assess = down
+        self.assertEqual(self.engine.ingest([self.lead])[0]['status'], 'imported')
+        state = self.engine.snapshot()
+        self.assertEqual(state['leads'][0]['assessment']['fit'], 'unknown')
+        self.assertIs(state['leads'][0]['assessment_failed'], True)
+        self.assertEqual(len(state['failures']), 1)
+        self.engine.review(self.lead['email'], 'approve', 'Reviewer', '101', 'Read it myself', True)
+        self.engine.dispatch()
+        self.assertEqual([c[0] for c in self.provider.calls], ['contact', 'task'])
+
+    def test_an_interrupted_contact_is_retried_because_it_is_looked_up_by_email(self):
+        self.approve(None)
+        self.provider.fail_kind = 'contact'
+        self.assertEqual(self.engine.dispatch()[0]['status'], 'failed')
+        self.provider.fail_kind = None
+        self.assertEqual([o['status'] for o in self.engine.dispatch()], ['done', 'done'])
+
+    def test_scheduled_runs_wait_longer_each_time_and_alert_once(self):
+        self.approve(None)
+        self.provider.fail_kind = 'contact'
+        waits, alerts = [], []
+        for attempt in range(1, 9):
+            outcome, = self.engine.dispatch(scheduled=True)
+            self.assertEqual(outcome['attempts'], attempt)
+            alerts.append(outcome['alert'])
+            self.assertEqual(self.engine.dispatch(scheduled=True), [])
+            with self.engine.database() as db:
+                due = datetime.fromisoformat(db.execute(
+                    "SELECT retry_at FROM operations WHERE kind='contact'").fetchone()[0])
+                waits.append(round((due - datetime.now(timezone.utc)).total_seconds() / 60))
+                db.execute("UPDATE operations SET retry_at='2026-01-01T00:00:00+00:00'")
+        self.assertEqual(waits, [2, 4, 8, 16, 32, 60, 60, 60])
+        self.assertEqual(alerts, [False, False, True] + [False] * 5)
+
+    def test_a_person_can_retry_without_waiting_and_uncertain_work_alerts_at_once(self):
+        self.approve(None)
+        self.provider.fail_kind = 'contact'
+        self.engine.dispatch(scheduled=True)
+        self.provider.fail_kind = 'task'
+        outcomes = self.engine.dispatch()
+        self.assertEqual([(o['status'], o['alert']) for o in outcomes], [('done', False), ('uncertain', True)])
+
+    def test_databases_made_before_retry_times_still_open(self):
+        with self.engine.database() as db:
+            db.execute('ALTER TABLE operations DROP COLUMN retry_at')
+        self.engine = Engine(self.path, self.provider)
+        self.approve(None)
+        self.assertEqual(len(self.engine.dispatch(scheduled=True)), 2)
 
     def test_reply_before_dispatch_cancels_pending_enrollment(self):
         self.approve()

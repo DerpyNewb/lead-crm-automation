@@ -136,7 +136,7 @@ def make_server(engine, token, port=0):
                 '/ingest': ({'records'}, {'records'}),
                 '/review': ({'email', 'decision', 'reviewer', 'owner_id', 'note', 'contact_verified', 'campaign_id'},
                             {'email', 'decision', 'reviewer', 'owner_id', 'note'}),
-                '/dispatch': (set(), set()),
+                '/dispatch': ({'scheduled'}, set()),
                 '/reconcile': ({'key', 'remote_id', 'retry'}, {'key'})}
             allowed, required = fields[self.path]
             if not required <= body.keys() or body.keys() - allowed:
@@ -147,7 +147,7 @@ def make_server(engine, token, port=0):
                 return engine.review(**body)
             if self.path == '/reconcile':
                 return engine.reconcile(**body)
-            return engine.dispatch()
+            return engine.dispatch(**body)
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = handle_route
 

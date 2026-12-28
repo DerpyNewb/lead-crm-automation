@@ -1,77 +1,74 @@
-# Lead-to-CRM Automation
+# Lead-to-CRM automation
 
-A property-management lead workflow that validates source-backed assessments, requires human approval, creates CRM contacts and follow-up tasks, and handles campaign events without repeating completed work.
+A message comes in through a contact form, an AI reads it, a person decides, and the CRM gets a contact and a follow-up task. The point of the project is what happens when something breaks: a lead is never lost, and the CRM never gets it twice.
 
-**Status:** Local reference implementation for a fictional business. The offline demo uses supplied assessment fixtures and simulated provider receipts. HubSpot, Instantly, and Gemini adapters are implemented and tested against HTTP doubles; connected-account execution and production deployment are unverified.
+**[Try it in your browser](https://derpynewb.github.io/lead-crm-automation/)**: send a made-up lead, then switch off the CRM or the AI. The page runs this repo's own `engine.py`, `providers.py` and `fake_hubspot.py`.
 
-## Run it
+![The review page's workflow in n8n](web/img/review.webp)
 
-Python 3.11+; no pip packages required. Node.js is used only by the n8n forwarding-expression checks.
+## What happens when it breaks
 
-```powershell
-python -m unittest discover -v
-python demo.py
+| What goes wrong | What the program does |
+| --- | --- |
+| The same person writes twice | Recognised by email address. No second lead, contact or task. |
+| The AI is down, or quotes something the message doesn't say | The lead is kept without a score and goes to a person. |
+| The CRM is down | The work waits and is tried again after 2 minutes, then 4, 8, and so on up to an hour. The third failure sends one alert. |
+| The CRM saves a task but its reply is lost | Sending again could make a second task, so it stops, sends an alert and waits for a person to look. A contact is safe to repeat, because it is looked up by email first. |
+| Someone unsubscribes before the follow-up | The unsent work is cancelled. |
+| The program itself stops | The queue is on disk, so it carries on from there. A new message is tried three times; after that n8n keeps it and sends an alert. |
+| A workflow fails in n8n | A separate workflow sends an alert with a link to the failed run, which can be run again. The delivery runs every minute, so its alerts are kept to one an hour. |
+
+## Run the whole thing
+
+You need Docker and Python 3.11 or later. Nothing to install with pip.
+
+```
+python stack.py
 ```
 
-The demo writes `output/demo-run.json`. It proves duplicate intake, an approval, simulated contact/task/enrollment, a repeated reply, a timeout held for reconciliation, recovery after restart, and an unsubscribe cancelling unsent work. It makes no external API calls.
+It starts n8n with PostgreSQL, the engine, and a stand-in HubSpot, imports the seven workflows and switches them on. It prints the addresses of the contact form and the review page. Set `GEMINI_API_KEY` first to have messages scored; a free key is enough.
 
-## How it works
+To break the CRM: `curl -X POST http://127.0.0.1:8766/_mode/down` (or `up`, `drop-tasks`, `drop-contacts`).
+
+To use a real HubSpot account, make a key and run `python hubspot_setup.py`. [SETUP.md](SETUP.md) has the steps. [SOP.md](SOP.md) is the guide for the person who runs it day to day.
+
+## How it fits together
 
 ```mermaid
-flowchart TD
-  A[Lead plus source excerpts] --> B[Validate input]
-  B --> C[Assess fit and intent]
-  C --> D[Verify quotes against sources]
-  D --> E[Human review]
-  E -->|Approved| F[SQLite operation queue]
-  F --> G[HubSpot contact]
-  G --> H[Owned next-action task]
-  H --> I[Optional Instantly enrollment]
-  J[Campaign webhook] --> K[Event receipt and deduplication]
-  K -->|Reply| L[CRM update and follow-up task]
-  K -->|Bounce or unsubscribe| M[Suppress and cancel unsent work]
-  N[Ambiguous provider write] --> O[Hold for manual reconciliation]
+flowchart LR
+  F[Contact form in n8n] --> E[Engine: check, save, ask the AI]
+  E --> R[Review page in n8n]
+  R -->|Approved| Q[Queue in SQLite]
+  S[n8n, every minute] --> Q
+  Q --> C[HubSpot contact]
+  C --> T[Follow-up task]
+  Q -->|Stuck| A[Alert]
 ```
 
-1. **Intake:** Accept a JSON batch of up to 100 prospects, normalize emails, and validate source metadata. Reimporting an email never overwrites a reviewed record.
-2. **Assessment:** Demo mode consumes an explicit fixture. Live mode asks Gemini to classify supplied source excerpts. The engine rejects invalid enums, missing evidence, invented references, and quotes absent from their cited excerpts. It does not discover leads, fetch websites, verify mailbox deliverability, or establish company legitimacy.
-3. **Review:** A reviewer checks the sources and contact, assigns a HubSpot owner ID, and approves or rejects. High/medium fit and a literal `contact_verified: true` are required for approval. The AI cannot authorize outreach.
-4. **Dispatch:** Durable operations synchronize a contact, create its owned task, and optionally enroll it in the selected Instantly campaign. Enrollment queues a CRM stage update for the next dispatch; run until no pending work remains. A campaign ID requests enrollment; `ALLOW_OUTREACH=true` is also required in live mode. Enrollment is not evidence of email delivery. This project does not activate campaigns.
-5. **Events:** `reply_received` creates a follow-up task; `email_bounced` and `lead_unsubscribed` suppress the prospect. Pending enrollment is cancelled on replies or suppression. History and unique receipts prevent repeated deliveries from creating more work. Late events cannot reopen a suppressed lead.
-6. **Recovery:** A possibly successful remote write is held as `uncertain`. Confirm what happened at the provider, then record the remote ID or explicitly authorize a retry after checking that no write occurred.
+n8n runs the forms, the schedule and the alerts. The rules about duplicates, approval and retries live in the Python engine, where they can be tested, so nobody can break them by moving a box on a canvas. The engine listens only on 127.0.0.1; n8n shares its network, and nothing else can reach it.
 
-## n8n and the local engine
-
-Import the inactive intake, review, event, and dispatcher JSON exports. The first three forward authenticated webhook JSON to the local engine. Run the manual dispatcher to deliver pending operations. Both the CLI and n8n use the same engine, so approval and deduplication rules do not depend on a workflow canvas.
-
-The Python server binds only to `127.0.0.1`. For the first demo, n8n must run on the same host. No public webhook deployment is included. Connecting real Instantly delivery requires a separately hosted, authenticated n8n endpoint that can privately reach the engine. See [SETUP.md](SETUP.md).
-
-## Files
-
-| File | Responsibility |
+| File | What it does |
 | --- | --- |
-| `engine.py` | Input/evidence validation, SQLite state, approval, operation queue, events, reconciliation |
-| `providers.py` | Explicit demo receipts and live HubSpot/Instantly/Gemini HTTP adapters |
-| `app.py` | Loopback authenticated API and request CLI |
-| `demo.py` | Fixture-backed demonstration and JSON evidence |
-| `n8n-*.json` | Credential-free workflow exports |
-| `samples/` | Fictional inputs, approval, and campaign events |
-| `test_*.py` | Engine, provider contract, API, and workflow checks |
-| [SOP.md](SOP.md) | Colleague operating instructions and recovery |
-| [SETUP.md](SETUP.md) | Local and connected-account configuration |
-| [Design](docs/superpowers/specs/2026-10-13-lead-crm-design.md) | Scope, trade-offs, data contract, and limits |
-| [Implementation plan](docs/superpowers/plans/2026-10-13-lead-crm.md) | Superpowers task sequence and verification |
+| `engine.py` | Checks leads, stores them, holds the queue, decides what to retry |
+| `providers.py` | Calls HubSpot, Gemini and Instantly |
+| `fake_hubspot.py` | The stand-in HubSpot, with outages on demand |
+| `app.py` | The engine's local web API and command line |
+| `n8n-*.json` | The seven workflows, without credentials |
+| `stack.py`, `docker-compose.yml` | The Docker setup |
+| `hubspot_setup.py` | Checks a HubSpot key and creates the contact fields |
+| `web/` | The browser demo; `python web/build.py` puts it together |
 
-## Limits and evidence
+## What has been tested, and what hasn't
 
-- A single operator and small batches. Provider calls hold a SQLite write lock; use leased jobs before adding concurrent workers.
-- Canonical payload hashing deduplicates Instantly events without documented event IDs. Semantically equivalent payloads with changed timestamps may become distinct events.
-- Source dates are retained for review; there is no automatic freshness cutoff or external authenticity check.
-- HubSpot receives contact stage and assessment properties plus tasks; no deal pipeline or full CRM replacement is included. Detailed event history and failure review remain local.
-- Database mode is fixed on creation. Use separate demo/live databases so simulated receipts never skip real work.
-- n8n export checks verify forwarding contracts. Actual n8n import/execution must be recorded separately when a runtime is available.
-- Screenshots, recordings, measured business savings, and connected-account results are not claimed by this repository.
+- 54 automated tests, run on every push: `python -m unittest discover`
+- On 28 December 2026 the Docker stack ran a full outage in real time. A lead went in through the form, Gemini scored it (`gemini-3.5-flash-lite`), a person approved it, and the CRM was off. It was tried at 0, 2 and 6 minutes and sent one alert. When the CRM came back, the contact arrived once, and a task whose reply was dropped on purpose was held for a person with a second alert.
+- The same day the engine was frozen while messages came in. One sent during a two-minute freeze was saved once, on the form's second try. In a six-minute freeze the form ran out of tries and sent an alert, and the message was saved once when the engine woke up. Five delivery runs failed in that time without another alert, because one had gone out within the hour.
+- **Not yet run against a real HubSpot account.** The calls follow HubSpot's 2026-09 API and are tested against the stand-in.
+- The Instantly email part has only been tested against made-up replies. It stays off unless `ALLOW_OUTREACH=true`.
+- The company, the people and their messages are made up. No business uses this yet, so there is no time-saved figure to give.
 
-Provider contract sources and verified request shapes are listed in [API_REFERENCES.md](docs/API_REFERENCES.md).
+## Limits
 
-Verification recorded on 2026-10-13: `python -W error::ResourceWarning -m unittest discover -v` passed 38 tests; `python demo.py` completed the asserted offline walkthrough. Independent review reproduced two delivery/reconciliation defects, which were fixed and covered by regression tests. No connected-account calls, n8n runtime execution, or publication were performed.
+- One person reviews, and the queue runs one step at a time. That suits a small business, not thousands of leads an hour.
+- Messages go to Google for scoring. On a free Gemini key Google may use them to improve its products, so use a paid key for real customers.
+- Alerts go through ntfy.sh and carry only counts and links, never names or addresses.

@@ -1,50 +1,51 @@
-# Lead Workflow Operating Procedure
+# Working with the lead queue
 
-**Audience:** The colleague assigned to intake and review. **Owner:** The business's designated CRM administrator. **Escalation:** Contact that administrator for credential, CRM mapping, or ambiguous-delivery issues. The administrator assigns actual people before using this in a business.
+This guide is for the person who reads the leads and the person who looks after the system. In a small business that may be one person.
 
-## 1. Prepare a batch
+## Every day: read the new leads
 
-Use the shape in `samples/ingest.json`. Every record needs an email, company, first and last name, and one to ten source excerpts. Include a stable source ID, HTTPS source link, observation timestamp with timezone, and the actual excerpt. Do not invent a buying signal or a missing contact detail.
+1. You get an alert that says "New lead to review". Open the review page and sign in.
+2. It shows the lead that has waited longest: the message, what the AI thinks and the words it based that on.
+3. Read the message itself. The AI can be wrong, and a compliment or a sales pitch is not a request.
+4. Check that the person and company are real, for example by their website or a call. An address that looks right may still not exist.
+5. Choose **approve** or **reject**, add a note about what to do next, and save. The note becomes the text of the follow-up task.
+6. Open the page again for the next lead. It says "Nothing is waiting" when you are done.
 
-For demo mode, include the explicit assessment fixture. For live mode, omit the fixture; Gemini assesses the supplied excerpts. Keep private prospect files outside the repository. Sources are supplied manually; this project does not search for them.
+An approved lead reaches the CRM within a minute, with a task due the next day. A rejected lead goes nowhere. A decision cannot be changed on the page; ask the person who looks after the system.
 
-## 2. Import and inspect
+You cannot approve a lead that the AI scored low, or one whose contact you have not checked. If the AI was unavailable, the page says so, and you decide from the message alone.
 
-Submit through the n8n intake webhook or `python app.py request /ingest <batch.json>`. Check every returned status. `imported` means pending review, `duplicate` means the existing record was retained, and `rejected` means no lead was added. A batch can contain both successes and rejections. Inspect `/state` for failure records and correct rejected inputs before resubmitting.
+## When an alert says a delivery needs a look
 
-## 3. Review the prospect
+| The alert says | What it means | What to do |
+| --- | --- | --- |
+| `contact failed` or `task failed` | The CRM was off or refused it three times. It keeps trying, up to once an hour. | Check that the CRM is up and the key still works. Then open the delivery workflow in n8n and run **Retry now**. |
+| `task uncertain` | It was sent, but no reply came back. The CRM may or may not have it. | Look in the CRM first, then follow the next section. |
+| `Workflow failed` | n8n could not finish a run. If it is the every-minute delivery, you get this at most once an hour until it is fixed. | Open the link. After fixing the cause, choose **Retry** on that run. For the contact form, this sends the saved message again. |
 
-Open each cited source. Confirm the excerpt, source date, company match, and relevance. Separate evidence of fit from evidence of intent. An expansion announcement does not establish that the company wants to buy management services. Check the contact independently; an email passing syntax checks does not prove it exists.
+### Clearing an uncertain task
 
-Approve only a high/medium-fit prospect with checked contact details. Supply your reviewer name, a valid HubSpot owner ID, a meaningful note, and `contact_verified: true`. Include a campaign ID only when outreach enrollment is intended. Reject unsuitable records. `samples/review.json` is fictional and its owner/campaign values must not be used against real accounts.
+Look at the contact in the CRM.
 
-Submit through the review webhook or `python app.py request /review <review.json>`. Expected result: an approved lead with contact/task operations and optional enrollment waiting in the durable queue. Repeating the identical decision does not add work; conflicting changes require administrator review.
+- **The task is there.** Copy its ID and send `{"key": "<the step's key>", "remote_id": "<the ID>"}` to `/reconcile`.
+- **The task is not there.** Send `{"key": "<the step's key>", "retry": true}` to `/reconcile`. It goes out on the next run.
 
-## 4. Deliver pending work
+`python app.py state` lists the steps with their keys. In Docker, put `docker compose exec engine` in front, and save the JSON to a file inside the project folder:
 
-Run the n8n manual dispatcher or POST `{}` to `/dispatch`. The contact is synchronized first, then its task, then any requested enrollment. A successful enrollment queues a CRM stage update for the next dispatch. Run again until no pending work remains. Check the operation receipts in `/state`. A failed contact or task prevents subsequent enrollment. Live enrollment also requires the administrator to enable `ALLOW_OUTREACH=true`.
+```
+docker compose exec engine python app.py state
+docker compose exec engine python app.py request /reconcile reconcile.json
+```
 
-Check the contact and task directly in HubSpot during a connected demo. Check enrollment directly in Instantly. A local `done` receipt is not proof that an email was delivered.
+Never send it again without looking first. That is how a customer ends up with two follow-up calls.
 
-## 5. Handle campaign events
+## Campaign emails, if they are switched on
 
-The authenticated event webhook accepts replies, sent events, bounces, and unsubscribes for approved leads in their selected campaigns. Run the dispatcher after events. A reply adds an owned follow-up task and cancels any pending enrollment. A bounce or unsubscribe suppresses locally immediately, cancels unsent work, and queues Instantly workspace blocklisting.
+The events webhook takes replies, bounces and unsubscribes from Instantly. A reply makes a follow-up task and stops any email that has not gone out. A bounce or an unsubscribe blocks the address and cancels the unsent work. It cannot take back an email that was already sent.
 
-Check blocklisting delivery status. If provider access fails, pause sending through the provider's own controls until the administrator resolves it. Local suppression cannot retroactively stop a message already sent or replace remote suppression while the integration is unavailable.
+## Looking after the system
 
-Unknown prospects, unmatched campaigns, bad timestamps, and conflicting event IDs require administrator review. Do not automatically approve an unknown lead to make an event pass.
-
-## 6. Recover failures
-
-For `failed`, correct the cause before dispatching again: missing credentials, owner/property mapping, disabled outreach, or provider rejection. The next dispatch retries known failed operations.
-
-For `uncertain`, do not retry blindly. Check the provider for the contact, task, enrollment, or blocklist entry:
-
-- If it exists, POST `{"key":"<operation key>","remote_id":"<verified provider ID>"}` to `/reconcile`.
-- If the administrator confirms no write occurred, POST `{"key":"<operation key>","retry":true}` to `/reconcile`.
-
-Then run the dispatcher and verify the result. Keep the review note and evidence of the provider check. Do not clear or recreate the database as a recovery shortcut; that destroys duplicate-prevention receipts.
-
-## 7. Preserve evidence
-
-Keep the operational database private and back it up before changing versions. Publish fictional samples and sanitized recordings only. Describe demo receipts as simulations, provider contract tests as tests, and connected runs as connected runs. Never claim production use or time savings without measured evidence.
+- Back up the engine's database before changing versions. It holds the receipts that prevent duplicates, so never delete it to clear a problem.
+- After changing a workflow in n8n, export it back into the project, or `python stack.py` will replace it.
+- HubSpot suggests changing the key every six months.
+- Do not say in public that this saved time or money until someone has measured it.

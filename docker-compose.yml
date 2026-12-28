@@ -1,0 +1,73 @@
+# Start this with `python stack.py`, which writes .env and imports the workflows.
+name: lead-crm
+
+services:
+  engine:
+    image: python:3.12-slim
+    command: python app.py serve --mode live --db /data/${ENGINE_DB:-stand-in.sqlite}
+    working_dir: /app
+    environment:
+      PYTHONDONTWRITEBYTECODE: 1
+      ENGINE_API_TOKEN: ${ENGINE_API_TOKEN:?run python stack.py}
+      HUBSPOT_BASE_URL: ${HUBSPOT_BASE_URL-http://hubspot:8766}
+      HUBSPOT_ACCESS_TOKEN: ${HUBSPOT_ACCESS_TOKEN:-stand-in}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      INSTANTLY_API_KEY: ${INSTANTLY_API_KEY:-}
+      ALLOW_OUTREACH: ${ALLOW_OUTREACH:-false}
+    volumes: [".:/app:ro", "engine:/data"]
+    ports: ["127.0.0.1:${N8N_HOST_PORT:-5678}:5678"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8765), 2)"]
+      interval: 5s
+      retries: 12
+    restart: unless-stopped
+
+  n8n:
+    image: n8nio/n8n:2.49.9
+    # Shares the engine's network, so the engine stays on 127.0.0.1 and only n8n can reach it.
+    network_mode: "service:engine"
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: n8n
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:?run python stack.py}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?run python stack.py}
+      N8N_WEBHOOK_URL: http://localhost:${N8N_HOST_PORT:-5678}/
+      N8N_EDITOR_BASE_URL: http://localhost:${N8N_HOST_PORT:-5678}/
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      EXECUTIONS_DATA_MAX_AGE: 168
+    volumes: ["n8n:/home/node/.n8n"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5678/healthz/readiness"]
+      interval: 5s
+      retries: 40
+    depends_on:
+      engine: {condition: service_healthy, restart: true}
+      postgres: {condition: service_healthy}
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_DB: n8n
+      POSTGRES_USER: n8n
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run python stack.py}
+    volumes: ["postgres:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U n8n"]
+      interval: 5s
+      retries: 12
+    restart: unless-stopped
+
+  hubspot:
+    image: python:3.12-slim
+    command: python fake_hubspot.py
+    working_dir: /app
+    environment: {HOST: 0.0.0.0, PYTHONDONTWRITEBYTECODE: 1}
+    volumes: [".:/app:ro"]
+    ports: ["127.0.0.1:8766:8766"]
+    restart: unless-stopped
+
+volumes: {engine: {}, n8n: {}, postgres: {}}

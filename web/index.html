@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Break the CRM: a lead-to-CRM automation you can switch off</title>
+  <meta name="description" content="Send a made-up lead, approve it, then cut the CRM or the AI and see what happens. The page runs the project's own Python in your browser.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231c2340'/%3E%3Crect x='5' y='3' width='6' height='5' rx='1' fill='%23f4b400'/%3E%3C/svg%3E">
+  <link rel="preload" href="fonts/barlow-semi-condensed-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#desk">Skip to the demo</a>
+  <header>
+    <h1>Break the CRM. The leads should survive.</h1>
+    <p>A message comes in through a contact form, an AI reads it, a person decides, and the CRM gets a contact and a follow-up task. Send a lead through, then flip a breaker and send another.</p>
+    <p class="fine">Everyone here is made up, and nothing you type leaves this page. It runs the project's own Python in your browser, against a stand-in for HubSpot.</p>
+  </header>
+
+  <main>
+    <p id="status" class="status" role="status">Starting Python in your browser. The first visit downloads a few megabytes.</p>
+
+    <div id="desk" class="desk" aria-busy="true">
+      <section class="station" aria-labelledby="form-title">
+        <h2 id="form-title">Contact form</h2>
+        <form id="form">
+          <label>Start from
+            <select id="sample"></select>
+          </label>
+          <div class="pair">
+            <label>First name<input name="first_name" required maxlength="80" autocomplete="off"></label>
+            <label>Last name<input name="last_name" required maxlength="80" autocomplete="off"></label>
+          </div>
+          <label>Email<input name="email" type="email" required maxlength="200" autocomplete="off"></label>
+          <label>Company<input name="company" required maxlength="120" autocomplete="off"></label>
+          <label>Message<textarea name="message" rows="5" required maxlength="2000"></textarea></label>
+          <button type="submit" disabled>Send lead</button>
+          <p id="sample-note" class="fine"></p>
+        </form>
+      </section>
+
+      <div class="wire" id="wire-ai">
+        <button class="breaker" id="breaker-ai" type="button" role="switch" aria-checked="true" disabled>
+          <span class="lever" aria-hidden="true"></span><span class="name">AI check</span><span class="state">On</span>
+        </button>
+      </div>
+
+      <section class="station" aria-labelledby="person-title">
+        <h2 id="person-title">A person decides</h2>
+        <div id="review" aria-live="polite"></div>
+      </section>
+
+      <div class="wire" id="wire-crm">
+        <button class="breaker" id="breaker-crm" type="button" role="switch" aria-checked="true" disabled>
+          <span class="lever" aria-hidden="true"></span><span class="name">CRM</span><span class="state">On</span>
+        </button>
+        <button class="breaker" id="breaker-reply" type="button" role="switch" aria-checked="true" disabled>
+          <span class="lever" aria-hidden="true"></span><span class="name">CRM replies</span><span class="state">On</span>
+        </button>
+      </div>
+
+      <section class="station" aria-labelledby="crm-title">
+        <h2 id="crm-title">What the CRM holds</h2>
+        <div id="crm"></div>
+      </section>
+    </div>
+
+    <div class="work">
+      <section class="queue" aria-labelledby="queue-title">
+        <div class="heading">
+          <h2 id="queue-title">Deliveries</h2>
+          <button id="retry" type="button" class="quiet" disabled>Retry now</button>
+        </div>
+        <div id="queue"></div>
+      </section>
+
+      <section class="log" aria-labelledby="log-title">
+        <div class="heading">
+          <h2 id="log-title">What happened</h2>
+          <button id="reset" type="button" class="quiet" disabled>Start over</button>
+        </div>
+        <ol id="log" tabindex="0" aria-label="What happened, newest first"></ol>
+      </section>
+    </div>
+
+    <section class="try" aria-labelledby="try-title">
+      <h2 id="try-title">Four things to try</h2>
+      <dl>
+        <div><dt>Send the same lead twice.</dt><dd>The second one is recognised by its email address, so the CRM never gets two copies.</dd></div>
+        <div><dt>Switch the CRM off, then approve a lead.</dt><dd>The contact waits and is tried again after 2 minutes, then 4, then 8, up to once an hour. The third failure sends an alert. Switch it back on and press Retry now.</dd></div>
+        <div><dt>Switch CRM replies off, then approve a lead.</dt><dd>The task reaches the CRM but the confirmation gets lost. Sending it again could make a second task, so the program stops and asks a person to look.</dd></div>
+        <div><dt>Switch the AI check off, or write your own message.</dt><dd>The lead is kept and goes to a person without a score. No AI runs on this page: the four sample messages carry Gemini's real answers, saved in advance.</dd></div>
+      </dl>
+    </section>
+
+    <section class="full" aria-labelledby="full-title">
+      <h2 id="full-title">The full version runs in Docker</h2>
+      <p>One command starts n8n with PostgreSQL, this same engine, and the stand-in HubSpot. n8n serves the contact form and the review page, runs the deliveries every minute, and sends the alerts. Add a HubSpot key and the same steps go to a real account.</p>
+      <figure>
+        <img src="img/review.webp" width="1600" height="508" loading="lazy" alt="The review workflow in n8n: open the form, read the queue, pick the oldest lead, show it, save the decision. Separate endings cover nothing waiting and a refused decision.">
+        <figcaption>The review page: it shows the oldest lead, and says so when a decision is refused.</figcaption>
+      </figure>
+      <figure>
+        <img src="img/deliveries.webp" width="1600" height="466" loading="lazy" alt="The delivery workflow in n8n: a schedule and a manual trigger run the queue, a filter keeps what needs a person, and one alert is sent.">
+        <figcaption>The deliveries: every minute, with one alert when something needs a person.</figcaption>
+      </figure>
+      <p><a href="https://github.com/DerpyNewb/lead-crm-automation">Source, setup and the operating guide on GitHub</a>. More projects at <a href="https://derpynewb.github.io/">derpynewb.github.io</a>.</p>
+    </section>
+  </main>
+</body>
+</html>

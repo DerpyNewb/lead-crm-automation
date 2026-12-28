@@ -1,0 +1,192 @@
+{
+  "id": "leadCrmForm001",
+  "name": "Contact form to lead queue",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Talk to Halcyon Property Care",
+        "formDescription": "A made-up company. Please use a made-up name and address.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "First name",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Last name",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Email",
+              "fieldType": "email",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Company",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "How can we help?",
+              "fieldType": "textarea",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "onReceived",
+        "options": {
+          "path": "contact",
+          "respondWithOptions": {
+            "values": {
+              "formSubmittedText": "Thanks. A person will read this and reply."
+            }
+          }
+        }
+      },
+      "id": "form-trigger",
+      "name": "Contact form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "1fc91dbf-13a0-4dcc-b881-22228c12d005"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/ingest",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ records: [{ email: $json['Email'], company: $json['Company'], first_name: $json['First name'], last_name: $json['Last name'], sources: [{ id: 'contact-form', url: 'https://halcyon.example/contact', observed_at: $json.submittedAt, text: $json['How can we help?'] }] }] }) }}",
+        "options": {
+          "timeout": 120000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "id": "form-engine",
+      "name": "Save and assess",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "notes": "A failed run keeps the form data in the execution list, so it can be run again."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "new",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "duplicate",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "form-new",
+      "name": "New lead",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://ntfy.sh/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: $json.status === 'imported' ? 'New lead to review' : 'A lead was turned away', message: $json.status === 'imported' ? 'Open the review form to read it.' : $json.error, priority: 3 }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "form-alert",
+      "name": "Send alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        0
+      ],
+      "notes": "The credential adds the ntfy topic. Alerts carry counts and links, never names or addresses."
+    }
+  ],
+  "connections": {
+    "Contact form": {
+      "main": [
+        [
+          {
+            "node": "Save and assess",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save and assess": {
+      "main": [
+        [
+          {
+            "node": "New lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New lead": {
+      "main": [
+        [
+          {
+            "node": "Send alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "errorWorkflow": "leadCrmErrors001"
+  },
+  "pinData": {}
+}

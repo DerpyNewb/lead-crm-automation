@@ -11,8 +11,9 @@ import threading
 import unittest
 
 import app
-from engine import Engine
+from engine import Engine, normalize
 from providers import DemoProvider
+import stack
 
 
 ROOT = Path(__file__).parent
@@ -184,48 +185,84 @@ class WorkflowTests(unittest.TestCase):
             'data': data, 'code': expression[3:-2]})], capture_output=True, text=True, check=True)
         return json.loads(result.stdout)
 
-    def test_inactive_credential_free_connected_workflows_and_executable_expressions(self):
-        workflow_ids, webhook_ids = set(), set()
-        for name, route in [('intake', 'ingest'), ('review', 'review'), ('events', 'events'),
-                            ('dispatch', 'dispatch')]:
+    def workflow(self, name):
+        workflow = json.loads((ROOT / f'n8n-{name}.json').read_text(encoding='utf-8'))
+        return workflow, {node['name']: node for node in workflow['nodes']}
+
+    def test_exports_are_switched_off_credential_free_and_connected(self):
+        names = [path.stem.removeprefix('n8n-') for path in ROOT.glob('n8n-*.json')]
+        self.assertEqual(sorted(names), sorted(stack.WORKFLOWS))
+        ids, hooks = [], []
+        for name in names:
             with self.subTest(name=name):
-                self.assertTrue((ROOT / f'n8n-{name}.json').exists(), 'workflow export missing')
-                workflow = json.loads((ROOT / f'n8n-{name}.json').read_text())
-                self.assertIsInstance(workflow['id'], str)
-                self.assertTrue(workflow['id'])
-                self.assertNotIn(workflow['id'], workflow_ids)
-                workflow_ids.add(workflow['id'])
+                workflow, nodes = self.workflow(name)
+                ids.append(workflow['id'])
+                hooks += [node['webhookId'] for node in workflow['nodes'] if 'webhookId' in node]
                 self.assertIs(workflow['active'], False)
-                nodes = workflow['nodes']
-                self.assertTrue(all('credentials' not in n for n in nodes))
-                call = next(n for n in nodes if n['type'] == 'n8n-nodes-base.httpRequest')
-                self.assertEqual(call['parameters']['url'], f'http://127.0.0.1:8765/{route}')
-                self.assertEqual(call['parameters']['method'], 'POST')
-                self.assertEqual(call['parameters']['genericAuthType'], 'httpHeaderAuth')
-                self.assertEqual(call['parameters']['specifyBody'], 'json')
+                self.assertTrue(all('credentials' not in node for node in workflow['nodes']))
+                linked = {link['node'] for out in workflow['connections'].values() for branch in out['main'] for link in branch}
+                self.assertLessEqual(linked | set(workflow['connections']), set(nodes))
+                starts = {n['name'] for n in workflow['nodes'] if n['type'].endswith(('Trigger', '.webhook'))}
+                self.assertEqual(linked | starts, set(nodes))
+                for node in workflow['nodes']:
+                    url = node['parameters'].get('url')
+                    if url and url != 'https://ntfy.sh/':
+                        route = url.removeprefix('http://127.0.0.1:8765')
+                        self.assertIn(route, app.ROUTES)
+        self.assertEqual((len(set(ids)), len(set(hooks))), (len(ids), len(hooks)))
+
+    def test_webhooks_need_a_token_and_forward_the_engine_reply(self):
+        for name in ('intake', 'review', 'events'):
+            with self.subTest(name=name):
+                workflow, nodes = self.workflow(name)
+                hook, call, reply = workflow['nodes']
+                self.assertEqual(hook['parameters']['authentication'], 'headerAuth')
+                self.assertEqual(hook['parameters']['responseMode'], 'responseNode')
                 response = call['parameters']['options']['response']['response']
-                self.assertIs(response['neverError'], True)
-                self.assertIs(response['fullResponse'], True)
-                first = nodes[0]
-                self.assertEqual(workflow['connections'][first['name']]['main'][0][0]['node'], call['name'])
-                if name == 'dispatch':
-                    self.assertEqual(first['type'], 'n8n-nodes-base.manualTrigger')
-                    self.assertEqual(json.loads(call['parameters']['jsonBody']), {})
-                    continue
-                self.assertEqual(first['parameters']['authentication'], 'headerAuth')
-                self.assertIsInstance(first['webhookId'], str)
-                self.assertNotIn(first['webhookId'], webhook_ids)
-                webhook_ids.add(first['webhookId'])
-                self.assertEqual(first['parameters']['httpMethod'], 'POST')
-                self.assertEqual(first['parameters']['responseMode'], 'responseNode')
+                self.assertTrue(response['neverError'] and response['fullResponse'])
                 payload = {'records': [LEAD]} if name == 'intake' else {'note': 'Quoted "text"\nnext'}
                 self.assertEqual(json.loads(self.evaluate(call['parameters']['jsonBody'], {'body': payload})), payload)
-                reply = next(n for n in nodes if n['type'] == 'n8n-nodes-base.respondToWebhook')
-                self.assertEqual(workflow['connections'][call['name']]['main'][0][0]['node'], reply['name'])
                 for status in (200, 400, 401, 413, 500):
                     output = {'statusCode': status, 'body': {'error': 'Example'}}
                     self.assertEqual(self.evaluate(reply['parameters']['options']['responseCode'], output), status)
                     self.assertEqual(self.evaluate(reply['parameters']['responseBody'], output), output['body'])
+
+    def test_a_form_message_becomes_a_lead_the_engine_accepts(self):
+        _, nodes = self.workflow('form')
+        body = json.loads(self.evaluate(nodes['Save and assess']['parameters']['jsonBody'], {
+            'First name': 'Maria', 'Last name': 'Example', 'Email': 'maria@pinecrest.example', 'Company': 'Pinecrest "Rentals"',
+            'How can we help?': 'Nine apartments.\nFrom February.', 'submittedAt': '2026-12-28T08:00:00.000+08:00'}))
+        lead = normalize(body['records'][0])
+        self.assertEqual((lead['company'], lead['sources'][0]['text']), ('Pinecrest "Rentals"', 'Nine apartments.\nFrom February.'))
+
+    def test_the_review_page_escapes_what_a_stranger_typed(self):
+        _, nodes = self.workflow('review-form')
+        lead = {**LEAD, 'stage': 'pending_review', 'created_at': '2026-12-28T00:00:00Z', 'company': '<script>alert(1)</script>'}
+        code = nodes['Pick the oldest']['parameters']['jsCode']
+        run = lambda leads: json.loads(subprocess.run(['node', '-e', f"""const $input = {{ first: () => ({{ json: JSON.parse(process.argv[1]) }}) }};
+            process.stdout.write(JSON.stringify((() => {{ {code} }})()))""", json.dumps({'leads': leads})],
+            capture_output=True, text=True, check=True).stdout)[0]['json']
+        shown = run([lead])
+        self.assertNotIn('<script>', shown['fields'][0]['html'])
+        self.assertIn('&lt;script&gt;', shown['fields'][0]['html'])
+        self.assertEqual(run([{**lead, 'stage': 'approved'}]), {'waiting': 0})
+
+    def test_alerts_carry_no_names_or_addresses(self):
+        _, nodes = self.workflow('dispatch')
+        message = json.loads(self.evaluate(nodes['Send alert']['parameters']['jsonBody'], {
+            'data': [{'key': 'contact:jane@example.test', 'status': 'failed'}]}))
+        self.assertNotIn('jane', json.dumps(message))
+        self.assertIn('contact failed', message['message'])
+
+    def test_the_stack_attaches_the_right_credential_to_each_node(self):
+        made = stack.credentials({name: 'x' for name in (*stack.SECRETS, 'ALERT_TOPIC')})
+        bound = {node['name']: next(iter(node.get('credentials', {}).values()), {}).get('name')
+                 for name in ('review-form', 'form', 'intake') for node in stack.bind(self.workflow(name)[0], made)['nodes']}
+        self.assertEqual(bound['Open the review form'], 'Reviewer sign-in')
+        self.assertEqual(bound['Intake Webhook'], 'Incoming webhooks')
+        self.assertEqual(bound['Save and assess'], 'Lead engine')
+        self.assertEqual(bound['Send alert'], 'Alerts')
+        self.assertIsNone(bound['Contact form'])
 
 
 if __name__ == '__main__':

@@ -1,0 +1,291 @@
+{
+  "id": "leadCrmReviewForm001",
+  "name": "Review the next lead",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "authentication": "basicAuth",
+        "formTitle": "Review the next lead",
+        "formDescription": "Shows the lead that has waited longest.",
+        "formFields": {
+          "values": []
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "path": "review",
+          "buttonLabel": "Show it"
+        }
+      },
+      "id": "review-form-trigger",
+      "name": "Open the review form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "1fc91dbf-13a0-4dcc-b881-22228c12d006"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8765/state",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 120000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "id": "review-form-state",
+      "name": "Read the queue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const esc = text => String(text).replace(/[&<>\"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' })[c]);\nconst { leads } = $input.first().json;\nconst waiting = leads.filter(l => l.stage === 'pending_review').sort((a, b) => a.created_at.localeCompare(b.created_at));\nif (!waiting.length) return [{ json: { waiting: 0 } }];\nconst lead = waiting[0], a = lead.assessment;\nconst quotes = a.evidence.map(e => `<li>${esc(e.quote)}</li>`).join('') || '<li>None</li>';\nconst html = `<p><b>${esc(lead.first_name)} ${esc(lead.last_name)}</b>, ${esc(lead.company)}<br>${esc(lead.email)}</p>`\n  + lead.sources.map(s => `<p>${esc(s.text)}</p>`).join('')\n  + `<p>AI check: ${esc(a.fit)} fit, intent ${esc(a.intent)}. ${esc(a.summary)}</p><p>Quoted from the message:</p><ul>${quotes}</ul>`;\nconst owner = leads.find(l => l.approval?.owner_id)?.approval.owner_id ?? '';\nreturn [{ json: { waiting: waiting.length, email: lead.email, fields: [\n  { fieldLabel: 'Lead', fieldType: 'html', elementName: 'lead', html },\n  { fieldLabel: 'Decision', fieldType: 'dropdown', requiredField: true, fieldOptions: { values: [{ option: 'approve' }, { option: 'reject' }] } },\n  { fieldLabel: 'I checked that this contact is real', fieldType: 'dropdown', requiredField: true, fieldOptions: { values: [{ option: 'no' }, { option: 'yes' }] } },\n  { fieldLabel: 'HubSpot owner ID', fieldType: 'text', requiredField: true, defaultValue: owner },\n  { fieldLabel: 'Your name', fieldType: 'text', requiredField: true },\n  { fieldLabel: 'Note for the follow-up task', fieldType: 'textarea', requiredField: true },\n] } }];"
+      },
+      "id": "review-form-pick",
+      "name": "Pick the oldest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "waiting",
+              "leftValue": "={{ $json.waiting }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "review-form-if",
+      "name": "Anything waiting?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "page",
+        "defineForm": "json",
+        "jsonOutput": "={{ JSON.stringify($json.fields) }}",
+        "options": {
+          "formTitle": "Review this lead",
+          "buttonLabel": "Save decision"
+        }
+      },
+      "id": "review-form-page",
+      "name": "Show the lead",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [
+        880,
+        -100
+      ],
+      "webhookId": "1fc91dbf-13a0-4dcc-b881-22228c12d007"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/review",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ email: $('Pick the oldest').first().json.email, decision: $json['Decision'], reviewer: $json['Your name'], owner_id: $json['HubSpot owner ID'], note: $json['Note for the follow-up task'], contact_verified: $json['I checked that this contact is real'] === 'yes' }) }}",
+        "options": {
+          "timeout": 120000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "id": "review-form-engine",
+      "name": "Save the decision",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        -100
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "completionTitle": "Saved",
+        "completionMessage": "={{ $json.stage === 'approved' ? 'Approved. The contact and task go to the CRM within a minute.' : 'Rejected. Nothing goes to the CRM.' }}",
+        "options": {}
+      },
+      "id": "review-form-done",
+      "name": "Saved",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        -200
+      ],
+      "webhookId": "1fc91dbf-13a0-4dcc-b881-22228c12d008"
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "completionTitle": "Not saved",
+        "completionMessage": "To approve, the contact must be checked, the owner ID must be a number, and the AI must not have scored the lead low.",
+        "options": {}
+      },
+      "id": "review-form-refused",
+      "name": "Not saved",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        0
+      ],
+      "webhookId": "1fc91dbf-13a0-4dcc-b881-22228c12d009"
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "completionTitle": "Nothing is waiting",
+        "completionMessage": "Every lead has been read.",
+        "options": {}
+      },
+      "id": "review-form-none",
+      "name": "Nothing waiting",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [
+        880,
+        120
+      ],
+      "webhookId": "1fc91dbf-13a0-4dcc-b881-22228c12d010"
+    }
+  ],
+  "connections": {
+    "Open the review form": {
+      "main": [
+        [
+          {
+            "node": "Read the queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the queue": {
+      "main": [
+        [
+          {
+            "node": "Pick the oldest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick the oldest": {
+      "main": [
+        [
+          {
+            "node": "Anything waiting?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything waiting?": {
+      "main": [
+        [
+          {
+            "node": "Show the lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Nothing waiting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Show the lead": {
+      "main": [
+        [
+          {
+            "node": "Save the decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save the decision": {
+      "main": [
+        [
+          {
+            "node": "Saved",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Not saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "errorWorkflow": "leadCrmErrors001"
+  },
+  "pinData": {}
+}
