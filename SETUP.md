@@ -49,7 +49,7 @@ python app.py request /review samples/review.json
 python app.py state
 ```
 
-To deliver the queue, POST `{}` to `/dispatch`. `{"scheduled": true}` leaves failed work alone until its next retry time. To use your own n8n, import the `n8n-*.json` files, run it on the same computer, and attach four credentials: a header `Authorization: Bearer <ENGINE_API_TOKEN>` for the engine calls, a header `X-Workflow-Token` for the three webhooks, a user and password for the review form, and a custom credential `{"body": {"topic": "<your ntfy topic>"}}` for the alerts.
+To deliver the queue, POST `{}` to `/dispatch`. `{"scheduled": true}` leaves failed work alone until its next retry time. To use your own n8n, import the `n8n-*.json` files, run it on the same computer, and attach these credentials: a header `Authorization: Bearer <ENGINE_API_TOKEN>` for the engine calls, a header `X-Workflow-Token` for each of the three webhooks (use a different token for each, or whoever can send leads can also approve them), a user and password for the review form, and a custom credential `{"body": {"topic": "<your ntfy topic>"}}` for the alerts.
 
 ## Gemini and Instantly
 

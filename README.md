@@ -45,7 +45,7 @@ flowchart LR
   Q -->|Stuck| A[Alert]
 ```
 
-n8n runs the forms, the schedule and the alerts. The rules about duplicates, approval and retries live in the Python engine, where they can be tested, so nobody can break them by moving a box on a canvas. The engine listens only on 127.0.0.1; n8n shares its network, and nothing else can reach it.
+n8n runs the forms, the schedule and the alerts. The rules about duplicates, approval and retries live in the Python engine, where they can be tested, so nobody can break them by moving a box on a canvas. The engine listens only on 127.0.0.1; n8n shares its network, and nothing else can reach it. Each webhook has its own token, so a website that may send leads cannot approve them.
 
 | File | What it does |
 | --- | --- |
@@ -60,7 +60,7 @@ n8n runs the forms, the schedule and the alerts. The rules about duplicates, app
 
 ## What has been tested, and what hasn't
 
-- 54 automated tests, run on every push: `python -m unittest discover`
+- 56 automated tests, run on every push: `python -m unittest discover`
 - On 28 December 2026 the Docker stack ran a full outage in real time. A lead went in through the form, Gemini scored it (`gemini-3.5-flash-lite`), a person approved it, and the CRM was off. It was tried at 0, 2 and 6 minutes and sent one alert. When the CRM came back, the contact arrived once, and a task whose reply was dropped on purpose was held for a person with a second alert.
 - The same day the engine was frozen while messages came in. One sent during a two-minute freeze was saved once, on the form's second try. In a six-minute freeze the form ran out of tries and sent an alert, and the message was saved once when the engine woke up. Five delivery runs failed in that time without another alert, because one had gone out within the hour.
 - **Not yet run against a real HubSpot account.** The calls follow HubSpot's 2026-09 API and are tested against the stand-in.

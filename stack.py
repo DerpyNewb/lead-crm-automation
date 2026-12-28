@@ -16,17 +16,23 @@ import sys
 ROOT = Path(__file__).parent
 ENV = ROOT / '.env'
 WORKFLOWS = ('errors', 'form', 'review-form', 'dispatch', 'intake', 'review', 'events')
-SECRETS = ('ENGINE_API_TOKEN', 'WEBHOOK_TOKEN', 'REVIEW_PASSWORD', 'POSTGRES_PASSWORD', 'N8N_ENCRYPTION_KEY')
+# One token each, so a website that may send leads cannot approve them.
+WEBHOOKS = {'lead-intake': 'INTAKE_TOKEN', 'lead-review': 'REVIEW_TOKEN', 'instantly-events': 'EVENTS_TOKEN'}
+SECRETS = ('ENGINE_API_TOKEN', *WEBHOOKS.values(), 'REVIEW_PASSWORD', 'POSTGRES_PASSWORD', 'N8N_ENCRYPTION_KEY')
 
 
 def write_env():
-    lines = ['# Made by stack.py. Never commit this file.']
-    lines += [f'{name}={secrets.token_urlsafe(32)}' for name in SECRETS]
-    lines += ['', '# Leave blank to use the stand-in HubSpot. See SETUP.md for making a key.', 'HUBSPOT_ACCESS_TOKEN=',
+    lines = ['# Made by stack.py. Never commit this file.', '# Leave blank to use the stand-in HubSpot. See SETUP.md for making a key.', 'HUBSPOT_ACCESS_TOKEN=',
               '', '# Without a Gemini key every lead goes to a person with no score.', 'GEMINI_API_KEY=', 'GEMINI_MODEL=gemini-3.5-flash-lite',
               '', '# Any hard-to-guess name; subscribe to it in the ntfy app to get the alerts.', 'ALERT_TOPIC=lead-crm-' + secrets.token_hex(8), '']
     with os.fdopen(os.open(ENV, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as file:
         file.write('\n'.join(lines))
+
+
+def add_secrets():
+    missing = [name for name in SECRETS if not read_env().get(name)]
+    with ENV.open('a', encoding='utf-8') as file:
+        file.writelines(f'\n{name}={secrets.token_urlsafe(32)}' for name in missing)
 
 
 def read_env():
@@ -42,8 +48,8 @@ def credentials(env):
     return {
         'engine': entry('leadCrmCredEngine', 'Lead engine', 'httpHeaderAuth',
                         {'name': 'Authorization', 'value': 'Bearer ' + env['ENGINE_API_TOKEN']}),
-        'webhook': entry('leadCrmCredHook', 'Incoming webhooks', 'httpHeaderAuth',
-                         {'name': 'X-Workflow-Token', 'value': env['WEBHOOK_TOKEN']}),
+        **{path: entry(f'leadCrm-{path}', f'Webhook {path}', 'httpHeaderAuth', {'name': 'X-Workflow-Token', 'value': env[name]})
+           for path, name in WEBHOOKS.items()},
         'review': entry('leadCrmCredReview', 'Reviewer sign-in', 'httpBasicAuth',
                         {'user': 'reviewer', 'password': env['REVIEW_PASSWORD']}),
         'alerts': entry('leadCrmCredAlerts', 'Alerts', 'httpCustomAuth',
@@ -56,7 +62,7 @@ def bind(workflow, made):
     for node in workflow['nodes']:
         kind = node['type'].rsplit('.', 1)[-1]
         parameters = node['parameters']
-        which = {'webhook': 'webhook', 'formTrigger': 'review' if parameters.get('authentication') else None,
+        which = {'webhook': parameters.get('path'), 'formTrigger': 'review' if parameters.get('authentication') else None,
                  'httpRequest': 'alerts' if parameters.get('genericAuthType') == 'httpCustomAuth' else 'engine'}.get(kind)
         if which:
             node['credentials'] = {made[which]['type']: {'id': made[which]['id'], 'name': made[which]['name']}}
@@ -73,6 +79,7 @@ def main():
         return
     if not ENV.exists():
         write_env()
+    add_secrets()
     env = read_env()
     real = bool(env.get('HUBSPOT_ACCESS_TOKEN'))
     # Each target keeps its own database, so stand-in receipts never hide work a real account still needs.

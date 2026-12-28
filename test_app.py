@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 import app
 from engine import Engine, normalize
@@ -257,12 +258,33 @@ class WorkflowTests(unittest.TestCase):
     def test_the_stack_attaches_the_right_credential_to_each_node(self):
         made = stack.credentials({name: 'x' for name in (*stack.SECRETS, 'ALERT_TOPIC')})
         bound = {node['name']: next(iter(node.get('credentials', {}).values()), {}).get('name')
-                 for name in ('review-form', 'form', 'intake') for node in stack.bind(self.workflow(name)[0], made)['nodes']}
+                 for name in ('review-form', 'form', 'intake', 'review', 'events') for node in stack.bind(self.workflow(name)[0], made)['nodes']}
         self.assertEqual(bound['Open the review form'], 'Reviewer sign-in')
-        self.assertEqual(bound['Intake Webhook'], 'Incoming webhooks')
+        self.assertEqual([bound[f'{name} Webhook'] for name in ('Intake', 'Review', 'Events')],
+                         ['Webhook lead-intake', 'Webhook lead-review', 'Webhook instantly-events'])
         self.assertEqual(bound['Save and assess'], 'Lead engine')
         self.assertEqual(bound['Send alert'], 'Alerts')
         self.assertIsNone(bound['Contact form'])
+
+    def test_every_secret_is_different_and_an_older_env_file_gets_the_new_ones(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(stack, 'ENV', Path(folder) / '.env'), patch.dict('os.environ', clear=True):
+            stack.ENV.write_text('ENGINE_API_TOKEN=kept\nREVIEW_TOKEN=', encoding='utf-8')
+            stack.add_secrets()
+            env = stack.read_env()
+            self.assertEqual(env['ENGINE_API_TOKEN'], 'kept')
+            self.assertEqual(len({env[name] for name in stack.SECRETS} - {''}), len(stack.SECRETS))
+            before = stack.ENV.read_text(encoding='utf-8')
+            stack.add_secrets()
+            self.assertEqual(stack.ENV.read_text(encoding='utf-8'), before)
+
+    def test_a_broken_schedule_alerts_once_an_hour_but_every_lost_form_does(self):
+        code = self.workflow('errors')[1]['Once an hour for scheduled runs']['parameters']['jsCode']
+        runs = [['queue', 'trigger', 0], ['queue', 'trigger', 1], ['form', 'webhook', 2], ['form', 'webhook', 3], ['queue', 'trigger', 61]]
+        sent = json.loads(subprocess.run(['node', '-e', f"""const kept = {{}}, $getWorkflowStaticData = () => kept;
+            process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).map(([id, mode, minute]) => {{
+              const item = {{ json: {{ workflow: {{ id }}, execution: {{ mode }} }} }}, $input = {{ first: () => item, all: () => [item] }}, Date = {{ now: () => 1e12 + minute * 6e4 }};
+              return (() => {{ {code} }})().length; }})))""", json.dumps(runs)], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(sent, [1, 0, 1, 1, 1])
 
 
 if __name__ == '__main__':
